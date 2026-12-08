@@ -294,6 +294,7 @@ a.yt-video-title:hover { color: rgb(var(--accent)); }
 .signin-card { width: min(360px, 100%); }
 .signin-brand { margin: 0 0 24px; padding: 0; }
 .signin-button { width: 100%; margin-top: 16px; }
+.signin-card [data-sso] .btn { width: 100%; }   /* Sign in with Pocket ID, as wide as Sign in */
 .signin-problem { min-height: 16px; margin: 12px 0 0; color: rgb(var(--danger)); }
 
 /* ------------------------------------------------------- settings */

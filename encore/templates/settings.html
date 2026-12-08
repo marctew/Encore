@@ -45,6 +45,9 @@
     <div id="passwordBody"></div>
   </section>
 
+  {#- Pocket ID (APP-STANDARD 14): only while a password is set; an open Encore has no one to link. -#}
+  {% if signed_in %}{% set sso_next = '/settings#sso' %}{% include "partials/sso_card.html" %}{% endif %}
+
   {% include "partials/api_tokens_card.html" %}
   {% include "partials/webhooks_card.html" %}
 

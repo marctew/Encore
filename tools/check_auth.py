@@ -1,5 +1,6 @@
-"""Checks the password and queue order on a throwaway copy of the app. Touches nothing real."""
+"""Checks the password, Pocket ID sign-in and queue order on a throwaway copy of the app. Touches nothing real."""
 import os
+import re
 import sys
 import tempfile
 import time
@@ -212,6 +213,286 @@ def main():
     s.plex.state["machine_for"] = "http://an-older-address:32400"
     s.plex.identity_failed = time.time()
     expect("no link while the server can't be asked", s.plex.web_url("120025") == "")
+    check_sso(app)
+
+
+# ---------------------------------------------------------------- Sign in with Pocket ID (du_auth, APP-STANDARD 14)
+# Pocket ID itself is a stub: design-uniformity's tools/check_du_auth.py runs du_auth against a fake provider. These
+# check Encore's side: sso_subs in auth.json, encore_session set on the callback's redirect, the guard, Unlink,
+# the password change and removal, the lockout and sign-out, over LAN http and through the tunnel.
+
+ISSUER = "https://auth.marctew.co.uk"
+END = ISSUER + "/api/oidc/end-session"
+LAN_CB = "http://192.0.2.71:3346/auth/callback"
+TUNNEL_CB = "https://encore.example.com/auth/callback"
+SSO_SETTINGS = {"ENCORE_OIDC_ISSUER": ISSUER, "ENCORE_OIDC_CLIENT_ID": "encore", "ENCORE_OIDC_CLIENT_SECRET": "secret",
+                "ENCORE_OIDC_REDIRECTS": f"{TUNNEL_CB} {LAN_CB}"}
+
+
+class StubPocketID:
+    """Stands in for Authlib's client: whoever 'signs in' at Pocket ID is self.sub."""
+
+    def __init__(self):
+        self.sub, self.fail, self.redirect_uri = None, None, None
+
+    def authorize_redirect(self, redirect_uri):
+        from flask import redirect
+        self.redirect_uri = redirect_uri
+        return redirect(ISSUER + "/authorize?state=s")
+
+    def authorize_access_token(self):
+        if self.fail:
+            raise self.fail
+        return {"userinfo": {"sub": self.sub}}
+
+    def load_server_metadata(self):
+        return {"end_session_endpoint": END}
+
+
+class Way:
+    """A browser on one way in: the LAN address over http, or the tunnel (the trusted proxy, HTTPS, the public host)."""
+
+    def __init__(self, app, tunnel=False):
+        self.c = app.test_client()
+        self.tunnel = tunnel
+        if tunnel:
+            self.k = {"base_url": "http://127.0.0.1:3346", "environ_base": {"REMOTE_ADDR": "127.0.0.1"},
+                      "headers": {"X-Forwarded-Proto": "https", "X-Forwarded-Host": "encore.example.com",
+                                  "CF-Connecting-IP": "203.0.113.7"}}
+        else:
+            self.k = {"base_url": "http://192.0.2.71:3346", "environ_base": {"REMOTE_ADDR": "192.0.2.9"}, "headers": {}}
+
+    def get(self, url):
+        return self.c.get(url, **self.k)
+
+    def post(self, url, data=None, csrf=None, json=None, headers=None):
+        k = {**self.k, "headers": {**self.k["headers"], **(headers or {})}}
+        if json is not None:
+            return self.c.post(url, json=json, **{**k, "headers": {**k["headers"], **HEAD}})
+        data = dict(data or {})
+        if csrf is not None:
+            data["csrf_token"] = csrf
+        return self.c.post(url, data=data, **k)
+
+    def token(self, page):
+        found = re.search(r'name="csrf_token" value="([^"]+)"', self.get(page).get_data(as_text=True))
+        return found.group(1) if found else ""
+
+    def password(self, password):
+        return self.post("/api/login", json={"password": password})
+
+    def signed_in(self):
+        return self.get("/api/queue").status_code == 200
+
+
+def cookies_set(response):
+    return {c.split("=", 1)[0]: c for c in response.headers.getlist("Set-Cookie")}
+
+
+def check_sso(app):
+    from encore import du_auth
+    pocket = StubPocketID()
+    du_auth._SSO.client = lambda self: pocket
+    auth = app.extensions["encore"].auth
+    server.TRUSTED_PROXY = "127.0.0.1"
+    lan = Way(app)
+
+    # Off: no settings, no password
+    page = lan.get("/login")
+    expect("SSO off, no password: login page skipped as before", page.status_code == 302)
+    expect("SSO off: guard open as before", lan.signed_in())
+    settings = lan.get("/settings").get_data(as_text=True)
+    expect("SSO off: no Pocket ID card", "data-sso-card" not in settings)
+
+    # On, but no password: Encore stays open, and Pocket ID never signs anyone in
+    app.config.update(SSO_SETTINGS)
+    expect("no password: login page still skipped (no button)", lan.get("/login").status_code == 302)
+    expect("no password: still open", lan.signed_in())
+    expect("no password: no Pocket ID card in Settings", "data-sso-card" not in lan.get("/settings").get_data(as_text=True))
+    auth.link_sso("sub-marc")
+    expect("no password: nothing to link to", auth.sso_subs == [] and not (ROOT / "auth.json").exists())
+    with app.test_request_context():
+        expect("no password: find is None", server.find("sub-marc") is None)
+    response = lan.post("/auth/sso", {"next": "/"}, csrf=lan.token("/settings"))
+    pocket.sub = "sub-marc"
+    callback = lan.get("/auth/callback?code=c&state=s")
+    expect("no password: a Pocket ID answer signs no one in", server.COOKIE not in cookies_set(callback), callback.headers.get("Location"))
+
+    # A password, and SSO off: the login page as before
+    app.config.update({k: "" for k in SSO_SETTINGS})
+    lan.post("/api/password", json={"new": "correct horse"})
+    lan.post("/logout")
+    page = lan.get("/login").get_data(as_text=True)
+    expect("SSO off: no button", "Pocket ID" not in page and 'class="btn btn-primary signin-button"' in page)
+    response = lan.post("/auth/sso", {"next": "/"}, csrf=lan.token("/login"))
+    expect("SSO off: /auth/sso refuses", response.status_code == 302 and not response.headers["Location"].startswith(ISSUER),
+           response.headers.get("Location"))
+    lan.password("correct horse")
+    expect("SSO off: no card in Settings", "data-sso-card" not in lan.get("/settings").get_data(as_text=True))
+    lan.post("/logout")
+
+    # On, with a password
+    app.config.update(SSO_SETTINGS)
+    page = lan.get("/login").get_data(as_text=True)
+    expect("SSO on: the button shows", "Sign in with Pocket ID" in page and 'action="/auth/sso"' in page)
+    expect("SSO on: Sign in is btn-ghost", 'class="btn btn-ghost signin-button"' in page)
+    expect("SSO on: button above the password form", page.index("Sign in with Pocket ID") < page.index('id="login"'))
+    expect("Encore sends no CSP, so form-action needs nothing", "Content-Security-Policy" not in lan.get("/login").headers)
+    expect("/auth/sso/link needs a session", lan.post("/auth/sso/link", {"next": "/settings#sso"}, csrf=lan.token("/login")).status_code == 302
+           and auth.sso_subs == [])
+
+    # Link from Settings
+    lan.password("correct horse")
+    settings = lan.get("/settings").get_data(as_text=True)
+    expect("Settings shows the card, not linked", "data-sso-card" in settings and "Link Pocket ID" in settings)
+    expect("the card sits under the password card", settings.index('id="password"') < settings.index("data-sso-card"))
+    expect("linking needs the CSRF token", lan.post("/auth/sso/link", {"next": "/settings#sso"}).status_code == 403)
+    expect("a non-ASCII CSRF token is refused, not a 500",
+           lan.post("/auth/sso/link", {"next": "/settings#sso"}, csrf="\u00e9t\u00e9").status_code == 403)
+    pocket.sub = "sub-marc"
+    response = lan.post("/auth/sso/link", {"next": "/settings#sso"}, csrf=lan.token("/settings"))
+    expect("link goes to Pocket ID", response.status_code == 302 and response.headers["Location"].startswith(ISSUER))
+    expect("the LAN address calls back to the LAN address", pocket.redirect_uri == LAN_CB, pocket.redirect_uri)
+    response = lan.get("/auth/callback?code=c&state=s")
+    expect("linked, back to Settings", response.headers.get("Location") == "/settings#sso" and auth.sso_subs == ["sub-marc"],
+           (response.headers.get("Location"), auth.sso_subs))
+    stored = __import__("json").loads((ROOT / "auth.json").read_text())
+    expect("sso_subs kept in auth.json beside the hash", stored.get("sso_subs") == ["sub-marc"] and "hash" in stored)
+    settings = lan.get("/settings").get_data(as_text=True)
+    expect("Settings says linked, with Unlink", "Linked to Pocket ID." in settings and 'action="/settings/sso/unlink"' in settings
+           and "Only sign in with Pocket ID" not in settings)
+    expect("Linked. message shown once", "Linked. Next time" in settings and "Linked. Next time" not in lan.get("/settings").get_data(as_text=True))
+
+    # Sign out after linking: through Pocket ID's end-session page
+    response = lan.post("/logout")
+    where = response.headers.get("Location", "")
+    expect("Sign out goes to Pocket ID's end-session page", where.startswith(END + "?") and "post_logout_redirect_uri=http%3A%2F%2F192.0.2.71%3A3346%2Flogin" in where, where)
+    expect("Sign out ends Encore's session", not lan.signed_in())
+
+    # Sign in with Pocket ID, on the LAN
+    fails = dict(auth.fails)
+    before = lan.token("/login")
+    response = lan.post("/auth/sso", {"next": "/queue"}, csrf=before)
+    expect("the button goes to Pocket ID", response.status_code == 302 and response.headers["Location"].startswith(ISSUER))
+    response = lan.get("/auth/callback?code=c&state=s")
+    made = cookies_set(response)
+    session_cookie = made.get(server.COOKIE, "")
+    token = session_cookie.split("=", 1)[1].split(";", 1)[0] if session_cookie else ""
+    expect("the callback's redirect sets a valid encore_session", response.headers.get("Location") == "/queue" and auth.valid(token),
+           response.headers.get("Location"))
+    expect("not Secure on the LAN address over http", "Secure" not in session_cookie and "Secure" not in made.get("encore_sso", "x"),
+           list(made.values()))
+    expect("HttpOnly and Lax", "HttpOnly" in session_cookie and "SameSite=Lax" in session_cookie)
+    expect("signed in as Encore's one user", lan.signed_in())
+    expect("a fresh CSRF token after signing in", lan.token("/settings") not in ("", before))
+    with lan.c.session_transaction(**{k: v for k, v in lan.k.items() if k != "headers"}) as flask_session:
+        expect("a fresh Flask session, marked as through Pocket ID", flask_session.get("du_sso_via") is True
+               and "du_sso" not in flask_session, dict(flask_session))
+    with app.test_request_context():
+        expect("find is the owner for a linked sub", server.find("sub-marc") == server.OWNER and server.find("nobody") is None)
+
+    response = lan.post("/api/logout", json={})
+    expect("/api/logout gives Pocket ID's end-session URL after a Pocket ID sign-in",
+           response.get_json().get("ok") is True and response.get_json().get("go", "").startswith(END + "?"), response.get_json())
+    expect("/api/logout ends Encore's session", not lan.signed_in())
+    lan.password("correct horse")
+    response = lan.post("/api/logout", json={})
+    expect("/api/logout after a password sign-in: the login page", response.get_json() == {"ok": True, "go": "/login"}, response.get_json())
+    lan.password("correct horse")
+    expect("Sign out after a password sign-in: the login page", lan.post("/logout").headers.get("Location") == "/login")
+
+    # Through the tunnel
+    tunnel = Way(app, tunnel=True)
+    pocket.sub = "sub-marc"
+    tunnel.post("/auth/sso", {"next": "/"}, csrf=tunnel.token("/login"))
+    expect("the tunnel calls back to the public address", pocket.redirect_uri == TUNNEL_CB, pocket.redirect_uri)
+    response = tunnel.get("/auth/callback?code=c&state=s")
+    made = cookies_set(response)
+    expect("through the tunnel the cookies are Secure", "Secure" in made.get(server.COOKIE, "") and "Secure" in made.get("encore_sso", ""),
+           list(made.values()))
+    expect("signed in through the tunnel", tunnel.signed_in())
+
+    # A sub nobody has, a refusal, a cancel: no session, and the password lockout untouched
+    for name, sub, fail, query in (("an unlinked sub", "sub-stranger", None, "code=c&state=s"),
+                                   ("a refused answer", "sub-marc", ValueError("bad signature"), "code=c&state=s"),
+                                   ("a cancel", "sub-marc", None, "error=access_denied&state=s")):
+        way = Way(app)
+        pocket.sub, pocket.fail = sub, fail
+        way.post("/auth/sso", {"next": "/"}, csrf=way.token("/login"))
+        response = way.get(f"/auth/callback?{query}")
+        expect(f"{name}: no session", server.COOKIE not in cookies_set(response) and not way.signed_in(), response.headers.get("Location"))
+        expect(f"{name}: the lockout count unchanged", auth.fails == fails, auth.fails)
+        if sub == "sub-stranger":
+            page = way.get("/login").get_data(as_text=True)
+            expect("an unlinked sub: the login page says so", "isn&#39;t linked to anyone in Encore yet" in page)
+    pocket.fail = None
+
+    # Expired forms and unsafe next
+    way = Way(app)
+    response = way.post("/auth/sso", {"next": "/"}, csrf="\u00e9t\u00e9")
+    expect("a non-ASCII CSRF token gets the form-expired answer", response.status_code == 302
+           and "That form had expired" in way.get("/login").get_data(as_text=True))
+    expect("no CSRF token, no sign-in", way.post("/auth/sso", {"next": "/"}).headers.get("Location") == "/login")
+    for asked in ("/\t/evil.example", "/\n/x", "//evil", "https://evil", "/\\evil"):
+        with app.test_request_context():
+            expect(f"safe_next({asked!r}) is /", server.safe_next(asked) == "/")
+        pocket.sub = "sub-marc"
+        way = Way(app)
+        way.post("/auth/sso", {"next": asked}, csrf=way.token("/login"))
+        expect(f"after Pocket ID, next={asked!r} goes home", way.get("/auth/callback?code=c&state=s").headers.get("Location") == "/")
+    page = Way(app).get("/login?next=%2F%09%2Fevil.example").get_data(as_text=True)
+    expect("the password form's next is checked by the server too", 'data-next="/"' in page)
+    page = Way(app).get("/login?next=%2Fqueue").get_data(as_text=True)
+    expect("the password form keeps a good next", 'data-next="/queue"' in page and 'name="next" value="/queue"' in page)
+
+    # Two subjects, then Unlink
+    lan = Way(app)
+    lan.password("correct horse")
+    pocket.sub = "sub-sarah"
+    lan.post("/auth/sso/link", {"next": "/settings#sso"}, csrf=lan.token("/settings"))
+    lan.get("/auth/callback?code=c&state=s")
+    expect("a second account linked", auth.sso_subs == ["sub-marc", "sub-sarah"], auth.sso_subs)
+    pocket.sub = "sub-marc"
+    lan.post("/auth/sso/link", {"next": "/settings#sso"}, csrf=lan.token("/settings"))
+    lan.get("/auth/callback?code=c&state=s")
+    expect("linking twice is fine", auth.sso_subs == ["sub-marc", "sub-sarah"], auth.sso_subs)
+    for sub in ("sub-marc", "sub-sarah"):
+        way = Way(app)
+        pocket.sub = sub
+        way.post("/auth/sso", {"next": "/"}, csrf=way.token("/login"))
+        way.get("/auth/callback?code=c&state=s")
+        expect(f"{sub} signs in", way.signed_in())
+    expect("Unlink needs the CSRF token", lan.post("/settings/sso/unlink").status_code == 403 and len(auth.sso_subs) == 2)
+    response = lan.post("/settings/sso/unlink", csrf=lan.token("/settings"))
+    expect("Unlink empties the list", response.status_code == 303 and auth.sso_subs == [], auth.sso_subs)
+    way = Way(app)
+    pocket.sub = "sub-marc"
+    way.post("/auth/sso", {"next": "/"}, csrf=way.token("/login"))
+    way.get("/auth/callback?code=c&state=s")
+    expect("after Unlink that sub no longer signs in", not way.signed_in())
+
+    # A password change keeps the links and signs Pocket ID sessions out
+    auth.link_sso("sub-marc")
+    way = Way(app)
+    way.post("/auth/sso", {"next": "/"}, csrf=way.token("/login"))
+    way.get("/auth/callback?code=c&state=s")
+    expect("signed in with Pocket ID before the change", way.signed_in())
+    lan.post("/api/password", json={"current": "correct horse", "new": "another pass"})
+    expect("Auth.set keeps sso_subs", auth.sso_subs == ["sub-marc"], auth.sso_subs)
+    expect("a password change signs out a Pocket ID session", not way.signed_in())
+    expect("the one who changed it stays signed in", lan.signed_in())
+
+    # Removing the password (deleting auth.json) forgets the links
+    lan.post("/api/password", json={"current": "another pass", "new": ""})
+    expect("Auth.clear drops sso_subs with the file", auth.sso_subs == [] and not (ROOT / "auth.json").exists())
+    lan.post("/api/password", json={"new": "correct horse"})
+    with app.test_request_context():
+        expect("a new password starts with nothing linked", auth.sso_subs == [] and server.find("sub-marc") is None)
+    lan.post("/api/password", json={"current": "correct horse", "new": ""})
+
+    expect("Flask's session key is private", oct((ROOT / "session-key").stat().st_mode)[-3:] == "600")
+    app.config.update({k: "" for k in SSO_SETTINGS})
+    server.TRUSTED_PROXY = ""
 
 
 main()

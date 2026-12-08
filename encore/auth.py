@@ -2,6 +2,10 @@
 
 Deleting data/auth.json and restarting turns the password off, which is the way back in if
 it's forgotten. Changing the password makes a new signing key, so every session ends.
+
+Sign in with Pocket ID (design-uniformity APP-STANDARD 14, du_auth.py): Encore is a single-password app, so
+the linked Pocket ID subjects are a list (`sso_subs`) beside the hash. Changing the password keeps them;
+deleting auth.json (or removing the password) forgets them with it.
 """
 import hashlib
 import hmac
@@ -39,11 +43,32 @@ class Auth:
     def set(self, password):
         salt = secrets.token_bytes(16)
         data = {"salt": salt.hex(), "hash": scrypt(password, salt).hex(), "key": secrets.token_hex(32)}
+        if self.data and "sso_subs" in self.data:
+            data["sso_subs"] = self.data["sso_subs"]    # the Pocket ID links stay; the new key signs everyone out
+        self.write(data)
+
+    def write(self, data):
         temp = self.path.with_suffix(".tmp")
         with open(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
             json.dump(data, out)
         temp.replace(self.path)
         self.data = data
+
+    @property
+    def sso_subs(self):
+        """The Pocket ID subjects linked to Encore's one user: a list, empty if none."""
+        subs = (self.data or {}).get("sso_subs")
+        return [s for s in subs if isinstance(s, str)] if isinstance(subs, list) else []
+
+    def link_sso(self, sub):
+        """Linking twice is fine. Only with a password set: there's nowhere to keep it otherwise."""
+        if self.data and sub not in self.sso_subs:
+            self.write({**self.data, "sso_subs": self.sso_subs + [sub]})
+
+    def unlink_sso(self):
+        """Unlink every Pocket ID account: how access through Pocket ID is taken away."""
+        if self.data and self.data.get("sso_subs"):
+            self.write({**self.data, "sso_subs": []})
 
     def clear(self):
         self.path.unlink(missing_ok=True)

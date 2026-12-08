@@ -11,6 +11,8 @@ WorkingDirectory=@DIR@
 Environment=PYTHONUNBUFFERED=1
 Environment=ENCORE_PORT=@PORT@
 Environment=ENCORE_DATA=/var/lib/encore
+# Sign in with Pocket ID (ENCORE_OIDC_*, deploy/encore.env.example). Root's, 0600; the - means it may be missing.
+EnvironmentFile=-/etc/encore.env
 # Behind a tunnel or proxy, its address, so wrong-password locks apply per visitor:
 # Environment=ENCORE_TRUSTED_PROXY=192.0.2.10
 # One worker: the queue and the search results the page picks from live in memory.

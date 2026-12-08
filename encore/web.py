@@ -3,22 +3,27 @@
 create_app() builds a fresh app with its own services (the tests make several); start_workers()
 starts the queue and the background jobs, once, in the process that serves requests.
 """
+import hmac
 import logging
+import os
 import re
+import secrets
 import shutil
 import threading
 import time
 from collections import Counter, deque
 from types import SimpleNamespace
 
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
-from flask import Blueprint, Flask, Response, current_app, jsonify, redirect, render_template, request, send_file, url_for
+from flask import (Blueprint, Flask, Response, after_this_request, current_app, jsonify, redirect, render_template,
+                   request, send_file, session, url_for)
+from flask.sessions import SecureCookieSessionInterface
 from markupsafe import Markup
 from werkzeug.http import HTTP_STATUS_CODES
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import __version__, engine, filing, match, split
+from . import __version__, du_auth, engine, filing, match, split
 from .auth import MIN_LENGTH, SESSION_DAYS, Auth
 from .config import DATA, PHOTOS, TRUSTED_PROXY
 from .engine import ACTIVE, Library, Owned, Queue, album_key, folders_ready, public, use_folders
@@ -32,9 +37,15 @@ PLEX_SYNC = 3600
 PHOTO_RETRY = 30 * 86400
 ARTIST_LIMIT = 12
 COOKIE = "encore_session"
-OPEN_PATHS = ("/login", "/api/login", "/healthz", "/favicon.ico")
+# /auth/sso and /auth/callback are du_auth.OPEN_ENDPOINTS: the first checks its own CSRF token, the callback its
+# own state. Exactly these two paths: /auth/sso/link needs a session like everything else.
+OPEN_PATHS = ("/login", "/api/login", "/healthz", "/favicon.ico", "/auth/sso", "/auth/callback")
 # Plain form posts (the sidebar's Sign out). Signing out is the only one, and it can't harm anything.
 FORM_POSTS = ("/logout",)
+# Pocket ID's two form posts (du_auth.py) carry csrf_token() as a form field. /auth/sso checks it itself (and says
+# "That form had expired" on the login page); the guard checks /auth/sso/link's, as for the Settings cards.
+SSO_START, SSO_LINK = "/auth/sso", "/auth/sso/link"
+OWNER = {"id": "owner", "name": "Encore"}   # the one person a single-password app has (APP-STANDARD 14)
 ALBUM_ID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 ORDER = {"good": 0, "maybe": 1, "no": 2}
 
@@ -523,9 +534,19 @@ def remember(response):
 
 
 def safe_next(value):
-    """Where to go after signing in: a path on this site only, never another site (//evil, /\\evil)."""
+    """Where to go after signing in: a path on this site only, never another site (//evil, /\\evil). Browsers
+    strip tabs and newlines, so "/<tab>/evil" would become "//evil": any control character or backslash is
+    refused outright (APP-STANDARD 14)."""
     value = str(value or "")
-    return value if value.startswith("/") and not value.startswith(("//", "/\\")) else "/"
+    if not value or any(ord(c) < 32 or ord(c) == 127 or c == "\\" for c in value):
+        return "/"
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return "/"
+    if parts.scheme or parts.netloc or not value.startswith("/") or value.startswith("//"):
+        return "/"
+    return value
 
 
 @bp.get("/login")
@@ -533,7 +554,20 @@ def login_page():
     auth = svc().auth
     if not auth.enabled or auth.valid(request.cookies.get(COOKIE)):
         return redirect(safe_next(request.args.get("next")))
-    return render_template("login.html")
+    return render_template("login.html", next=safe_next(request.args.get("next")))
+
+
+def sign_in(person=OWNER):
+    """What a right password does, and a linked Pocket ID account: Encore's own session cookie on the response
+    (du_auth builds the callback's redirect itself, so it's set on whatever response this request ends with),
+    and a fresh Flask session for du_auth's state."""
+    session.clear()
+    session.permanent = True
+
+    @after_this_request
+    def signed_in(response):
+        remember(response)
+        return response
 
 
 @bp.post("/api/login")
@@ -546,14 +580,23 @@ def log_in():
         auth.failed(address)
         return jsonify(error="That isn't the password."), 401
     auth.passed(address)
-    response = jsonify(ok=True)
-    remember(response)
-    return response
+    sign_in()
+    return jsonify(ok=True)
+
+
+def signed_out_to():
+    """Where Sign out goes: after a Pocket ID sign-in, Pocket ID's end-session page (which asks "sign out?" and
+    comes back to the login page, so the next sign-in asks for a passkey), else Encore's own. Call it before
+    clearing the session."""
+    login = url_for("encore.login_page", _external=True)
+    return du_auth.end_session_url(login) or ("/login" if svc().auth.enabled else "/")
 
 
 @bp.post("/api/logout")
 def log_out():
-    response = jsonify(ok=True)
+    go = signed_out_to()
+    session.clear()
+    response = jsonify(ok=True, go=go)
     response.delete_cookie(COOKIE)
     return response
 
@@ -1240,7 +1283,9 @@ def old_icon():
 @bp.get("/settings")
 def settings_view():
     from . import api
-    return page("settings.html", view="settings", **api.settings_context())
+    auth = svc().auth
+    return page("settings.html", view="settings", sso_linked=bool(auth.sso_subs), sso_password_off=None,
+                sso_urls={"unlink": "/settings/sso/unlink"}, **api.settings_context())
 
 
 def disk_size(path):
@@ -1293,9 +1338,64 @@ def about():
 
 @bp.post("/logout")
 def log_out_form():
-    response = redirect("/login" if svc().auth.enabled else "/")
+    """The sidebar's Sign out."""
+    go = signed_out_to()
+    session.clear()
+    response = redirect(go)
     response.delete_cookie(COOKIE)
     return response
+
+
+@bp.post("/settings/sso/unlink")
+def sso_unlink():
+    """Signed in and CSRF-checked by the guard. Unlinks every Pocket ID account: Encore has one user."""
+    svc().auth.unlink_sso()
+    log.info("Pocket ID unlinked")
+    return redirect("/settings#sso", 303)
+
+
+# ---------------------------------------------------------------- Pocket ID (du_auth)
+
+def current():
+    auth = svc().auth
+    return OWNER if auth.enabled and auth.valid(request.cookies.get(COOKIE)) else None
+
+
+def find(sub):
+    """Encore's one user if `sub` is linked, but only with a password set: Pocket ID never signs anyone in to an
+    Encore that's open."""
+    auth = svc().auth
+    return OWNER if auth.enabled and sub in auth.sso_subs else None
+
+
+def link(person, sub):
+    svc().auth.link_sso(sub)
+    return None
+
+
+def sso_csrf_ok():
+    """The form's csrf_token (or X-CSRF-Token) against the page's token, compared as bytes (non-ASCII can't 500)."""
+    from .api import csrf_value
+    sent = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token") or ""
+    return hmac.compare_digest(str(sent).encode(), csrf_value().encode())
+
+
+class SessionCookies(SecureCookieSessionInterface):
+    """Flask's session holds only du_auth's state (a sign-in on its way, a message, "came via Pocket ID"):
+    encore_session stays the sign-in. Secure only through the tunnel, like encore_session, so the LAN
+    address over http keeps it."""
+
+    def get_cookie_secure(self, app):
+        return over_https()
+
+
+def session_key():
+    path = DATA / "session-key"
+    if not path.exists():
+        path.touch(mode=0o600)
+        path.write_text(secrets.token_hex(32))
+        os.chmod(path, 0o600)
+    return path.read_text().strip()
 
 
 # ---------------------------------------------------------------- the app
@@ -1311,7 +1411,9 @@ def guard():
     # are plain forms with a csrf_token field: both carry csrf_token(), which is tied to the session.
     page_sent = request.headers.get("X-Encore") == "1" or request.headers.get("X-CSRF-Token") == csrf_value()
     form_sent = request.path.startswith("/settings/") and request.form.get("csrf_token") == csrf_value()
-    if request.method not in ("GET", "HEAD") and not (page_sent or form_sent) and request.path not in FORM_POSTS:
+    form_sent = form_sent or (request.path == SSO_LINK and sso_csrf_ok())
+    exempt = request.path in FORM_POSTS or request.path == SSO_START
+    if request.method not in ("GET", "HEAD") and not (page_sent or form_sent) and not exempt:
         raise Refusal(403, "Missing request header")
     auth = svc().auth
     open_path = request.path in OPEN_PATHS or request.path.startswith("/static/")
@@ -1350,6 +1452,11 @@ def create_app():
     PHOTOS.mkdir(exist_ok=True)
     app = Flask(__name__, static_folder="static", static_url_path="/static")
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=1, x_host=1)
+    # Flask's session is only for du_auth (Pocket ID); encore_session is the sign-in.
+    app.secret_key = session_key()
+    app.session_interface = SessionCookies()
+    app.config.update(SESSION_COOKIE_NAME="encore_sso", SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                      PERMANENT_SESSION_LIFETIME=SESSION_DAYS * 86400, SESSION_REFRESH_EACH_REQUEST=False)
     web = Web()
     settings = Settings(DATA / "settings.json")
     use_folders(settings)
@@ -1378,6 +1485,10 @@ def create_app():
         init_design(app, DATA / "design", version=__version__)
     from . import api
     api.install(app, s)                    # the outside API (/api/v1/, /display/) and the real csrf_token()
+    # Sign in with Pocket ID, when ENCORE_OIDC_* are in /etc/encore.env (APP-STANDARD 14)
+    du_auth.init_sso(app, prefix="ENCORE", app_name="Encore", find=find, link=link, sign_in=sign_in, current=current,
+                     csrf_ok=sso_csrf_ok, login_endpoint="encore.login_page", settings_endpoint="encore.settings_view",
+                     safe_next=safe_next)
     app.before_request(guard)
     app.after_request(harden)
 

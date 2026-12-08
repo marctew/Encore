@@ -19,13 +19,17 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='encore.css') }}">
 </head>
 <body class="signin">
-<form class="card card-pad signin-card" id="login">
+<div class="card card-pad signin-card stack">
   <div class="brand signin-brand"><img src="{{ url_for('static', filename='img/icon.svg') }}" alt=""><span class="brand-gradient">Encore</span></div>
-  <label class="field"><span class="label">Password</span>
-    <input class="input" id="password" type="password" autocomplete="current-password" autofocus required></label>
-  <button class="btn btn-primary signin-button" id="submit">Sign in</button>
-  <p class="signin-problem small" id="problem" role="alert"></p>
-</form>
+  {#- Sign in with Pocket ID (APP-STANDARD 14): its own plain form post, above the password form. Nothing while it's off. -#}
+  {% include "partials/sso_button.html" %}
+  <form id="login" data-next="{{ next }}">
+    <label class="field"><span class="label">Password</span>
+      <input class="input" id="password" type="password" autocomplete="current-password" autofocus required></label>
+    <button class="btn {{ 'btn-ghost' if sso_enabled() else 'btn-primary' }} signin-button" id="submit">Sign in</button>
+    <p class="signin-problem small" id="problem" role="alert"></p>
+  </form>
+</div>
 <script>
 document.getElementById('login').onsubmit = async event => {
   event.preventDefault();
@@ -35,8 +39,8 @@ document.getElementById('login').onsubmit = async event => {
   try {
     const res = await fetch('/api/login', { method: 'POST', headers: { 'X-Encore': '1', 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: document.getElementById('password').value }) });
-    // Back to the page that asked for the sign-in, if it's one of Encore's own.
-    const next = new URLSearchParams(location.search).get('next') || '/';
+    // Back to the page that asked for the sign-in: the server's safe_next() has already checked it's one of Encore's own.
+    const next = document.getElementById('login').dataset.next || '/';
     if (res.ok) return location.replace(/^\/(?![\/\\])/.test(next) ? next : '/');
     problem.textContent = (await res.json()).error || 'That didn’t work.';
   } catch { problem.textContent = 'Encore isn’t answering.'; }
