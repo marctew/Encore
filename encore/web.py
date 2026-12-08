@@ -1349,7 +1349,7 @@ def create_app():
     DATA.mkdir(parents=True, exist_ok=True)
     PHOTOS.mkdir(exist_ok=True)
     app = Flask(__name__, static_folder="static", static_url_path="/static")
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=1, x_host=1)
     web = Web()
     settings = Settings(DATA / "settings.json")
     use_folders(settings)

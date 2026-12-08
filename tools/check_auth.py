@@ -152,6 +152,33 @@ def main():
     client.delete_cookie(server.COOKIE)
     expect("open again", client.get("/api/queue").status_code == 200)
 
+    # APP-STANDARD 4 (design v1.26): ProxyFix with x_for=0. The scheme and host still come from the
+    # proxy's headers, but the address never comes from X-Forwarded-For, which anyone can send.
+    from flask import request
+    seen = {}
+    endpoint = next(e for e, f in app.view_functions.items() if f is server.healthz)
+    app.view_functions[endpoint] = lambda: seen.update(addr=request.remote_addr, scheme=request.scheme, host=request.host) or "ok"
+    client.get("/healthz", environ_base={"REMOTE_ADDR": "10.0.0.20"},
+               headers={"X-Forwarded-For": "8.8.8.8", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "encore.example.com"})
+    app.view_functions[endpoint] = server.healthz
+    expect("X-Forwarded-For doesn't change the address", seen == {"addr": "10.0.0.20", "scheme": "https", "host": "encore.example.com"}, seen)
+    server.TRUSTED_PROXY = "10.0.0.2"
+    post(client, "/api/password", {"new": "correct horse"})
+    client.delete_cookie(server.COOKIE)
+    auth.fails.clear()
+    for n in range(6):
+        status = client.post("/api/login", json={"password": "guess"}, environ_base={"REMOTE_ADDR": "10.0.0.50"},
+                             headers={**HEAD, "X-Forwarded-For": "10.0.0.2", "CF-Connecting-IP": f"203.0.113.{20 + n}"}).status_code
+    expect("X-Forwarded-For can't pose as the tunnel to dodge the lock", status == 429, status)
+    status = client.post("/api/login", json={"password": "guess"}, environ_base={"REMOTE_ADDR": "10.0.0.2"},
+                         headers={**HEAD, "CF-Connecting-IP": "203.0.113.40"}).status_code
+    expect("a tunnel visitor isn't locked by someone else", status == 401, status)
+    server.TRUSTED_PROXY = ""
+    auth.fails.clear()
+    post(client, "/api/login", {"password": "correct horse"})
+    post(client, "/api/password", {"current": "correct horse", "new": ""})
+    client.delete_cookie(server.COOKIE)
+
     # Plex artists Plex hasn't matched to MusicBrainz
     s = app.extensions["encore"]
     one, two, three = ("11111111-0000-0000-0000-00000000000" + n for n in "123")
