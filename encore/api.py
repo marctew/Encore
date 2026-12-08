@@ -86,16 +86,29 @@ def csrf_secret():
 
 
 def csrf_value():
-    """The page's CSRF token: tied to the session cookie, so it changes with each sign-in."""
+    """The page's CSRF token: tied to the session cookie, so it changes with each sign-in. A browser
+    that isn't signed in gets its own random value, kept in the Flask session (encore_sso), so no two
+    visitors share a token."""
+    from flask import session
     from .web import COOKIE
-    cookie = request.cookies.get(COOKIE) or "anonymous"
+    cookie = request.cookies.get(COOKIE)
+    if not cookie:
+        anon = session.get("csrf_anon")
+        if not anon:
+            anon = session["csrf_anon"] = secrets.token_hex(16)
+        cookie = "anonymous:" + anon
     return hmac.new(csrf_secret(), cookie.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def same_token(sent, want):
+    """Compare two tokens in constant time, as bytes, so a non-ASCII value is a refusal, not a 500."""
+    return bool(sent) and hmac.compare_digest(str(sent).encode(), str(want).encode())
 
 
 def csrf_ok():
     """A session's write: the page's own header, or the token as a header or a form field."""
     sent = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token") or ""
-    return request.headers.get("X-Encore") == "1" or hmac.compare_digest(sent, csrf_value())
+    return request.headers.get("X-Encore") == "1" or same_token(sent, csrf_value())
 
 
 def is_admin_session():

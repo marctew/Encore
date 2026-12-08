@@ -1375,9 +1375,9 @@ def link(person, sub):
 
 def sso_csrf_ok():
     """The form's csrf_token (or X-CSRF-Token) against the page's token, compared as bytes (non-ASCII can't 500)."""
-    from .api import csrf_value
+    from .api import csrf_value, same_token
     sent = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token") or ""
-    return hmac.compare_digest(str(sent).encode(), csrf_value().encode())
+    return same_token(sent, csrf_value())
 
 
 class SessionCookies(SecureCookieSessionInterface):
@@ -1404,13 +1404,13 @@ def guard():
     """Every change needs the page's own header, so another site can't post here, and with a
     password on, everything but the sign-in and /healthz needs a valid session. /api/v1/ and
     /display/ are the outside API's: du_api checks their tokens (and a session's CSRF) instead."""
-    from .api import csrf_value
+    from .api import csrf_value, same_token
     if request.path.startswith(("/api/v1/", "/display/")):
         return None
     # The shared Design system card sends X-CSRF-Token, and the shared API tokens and Webhooks cards
     # are plain forms with a csrf_token field: both carry csrf_token(), which is tied to the session.
-    page_sent = request.headers.get("X-Encore") == "1" or request.headers.get("X-CSRF-Token") == csrf_value()
-    form_sent = request.path.startswith("/settings/") and request.form.get("csrf_token") == csrf_value()
+    page_sent = request.headers.get("X-Encore") == "1" or same_token(request.headers.get("X-CSRF-Token"), csrf_value())
+    form_sent = request.path.startswith("/settings/") and same_token(request.form.get("csrf_token"), csrf_value())
     form_sent = form_sent or (request.path == SSO_LINK and sso_csrf_ok())
     exempt = request.path in FORM_POSTS or request.path == SSO_START
     if request.method not in ("GET", "HEAD") and not (page_sent or form_sent) and not exempt:

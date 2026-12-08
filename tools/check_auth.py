@@ -214,6 +214,7 @@ def main():
     s.plex.identity_failed = time.time()
     expect("no link while the server can't be asked", s.plex.web_url("120025") == "")
     check_sso(app)
+    check_csrf(app)
 
 
 # ---------------------------------------------------------------- Sign in with Pocket ID (du_auth, APP-STANDARD 14)
@@ -493,6 +494,34 @@ def check_sso(app):
     expect("Flask's session key is private", oct((ROOT / "session-key").stat().st_mode)[-3:] == "600")
     app.config.update({k: "" for k in SSO_SETTINGS})
     server.TRUSTED_PROXY = ""
+
+
+# ---------------------------------------------------------------- CSRF tokens (the guard, the outside API's session writes)
+def check_csrf(app):
+    auth = app.extensions["encore"].auth
+    one, two = Way(app), Way(app)
+    first, again, other = one.token("/settings"), one.token("/settings"), two.token("/settings")
+    expect("a signed-out browser gets a CSRF token", bool(first) and len(first) == 32, first)
+    expect("it stays the same for that browser", first == again)
+    expect("two signed-out browsers get different tokens", first != other)
+    expect("the guard takes a browser's own token", one.post("/api/nothing-here", headers={"X-CSRF-Token": first}).status_code != 403)
+    expect("the guard refuses another browser's token", one.post("/api/nothing-here", headers={"X-CSRF-Token": other}).status_code == 403)
+    expect("the guard refuses no token", one.post("/api/nothing-here").status_code == 403)
+    response = one.post("/api/nothing-here", headers={"X-CSRF-Token": "\u00e9t\u00e9"})
+    expect("a non-ASCII token at the guard is refused, not a 500", response.status_code == 403, response.status_code)
+    response = one.post("/settings/nothing-here", {"csrf_token": "\u00e9t\u00e9"})
+    expect("a non-ASCII form token at the guard is refused, not a 500", response.status_code == 403, response.status_code)
+
+    # The outside API's session writes (du_api calls api.csrf_ok)
+    one.post("/api/password", json={"new": "correct horse"})
+    expect("signed in for the API check", auth.enabled and one.signed_in())
+    response = one.post("/api/v1/actions/nothing", headers={"X-CSRF-Token": "\u00e9t\u00e9"})
+    expect("a non-ASCII token on an /api/v1/ session write is refused (du_api: 400), not a 500", response.status_code == 400, response.status_code)
+    token = one.token("/settings")
+    response = one.post("/api/v1/actions/nothing", headers={"X-CSRF-Token": token})
+    expect("the session's own token gets past the CSRF check", response.status_code not in (400, 403, 500), response.status_code)
+    one.post("/api/password", json={"current": "correct horse", "new": ""})
+    expect("password off again", not auth.enabled)
 
 
 main()
