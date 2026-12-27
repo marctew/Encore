@@ -91,6 +91,8 @@
 .owned { margin-top: 8px; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
 .owned.exact { color: rgb(var(--success)); }
 .owned.close { color: rgb(var(--warning)); }
+.vinyl { position: relative; text-decoration: none; }
+.vinyl::after { content: ""; position: absolute; inset: -12px -8px; }          /* a finger-sized target round a small badge */
 .actions { margin-top: 10px; }
 .star-on { color: rgb(var(--accent)); }
 

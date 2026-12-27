@@ -36,7 +36,7 @@ BACKGROUND_PAUSES = (5,)
 DEFAULTS = {"indexers": [], "sab": {"url": "", "key": ""}, "plex": {"url": ""},
             "folders": {"music": "", "imports": "", "downloads": ""}, "album_artist": True,
             "nightly": {"wanted": True, "releases": True, "get": False},
-            "alerts": {"url": "", "topic": "", "token": "", "address": ""}}
+            "alerts": {"url": "", "topic": "", "token": "", "address": ""}, "vinyl": {"url": "", "token": ""}}
 ADDRESS = re.compile(r"^https?://[^\s/]+")
 
 
@@ -66,6 +66,7 @@ class Settings:
                 "sab": {"url": self.data["sab"]["url"], "has_key": bool(self.data["sab"]["key"])},
                 "plex": self.data["plex"], "folders": self.data["folders"], "album_artist": self.data["album_artist"],
                 "nightly": self.data["nightly"],
+                "vinyl": {"url": self.data["vinyl"]["url"], "has_token": bool(self.data["vinyl"]["token"])},
                 "alerts": {**{k: v for k, v in self.data["alerts"].items() if k != "token"}, "has_token": bool(self.data["alerts"]["token"])}}
 
     def update(self, body):
@@ -105,7 +106,13 @@ class Settings:
             raise SourceError("An ntfy topic is letters, digits, - and _ only")
         if alerts["url"] != self.data["alerts"]["url"] and not (body.get("alerts") or {}).get("token"):
             alerts["token"] = ""                    # a saved token never follows to another server
-        self.data = {"indexers": indexers, "plex": {"url": plex}, "folders": folders, "nightly": nightly, "alerts": alerts,
+        sent = body.get("vinyl") or {}
+        vinyl = {"url": str(sent.get("url", self.data["vinyl"]["url"]) or "").strip().rstrip("/"), "token": str(sent.get("token") or "").strip()}
+        if vinyl["url"] and not ADDRESS.match(vinyl["url"]):
+            raise SourceError("Groove Box's address should start with http:// or https://")
+        if not vinyl["token"] and vinyl["url"] == self.data["vinyl"]["url"]:
+            vinyl["token"] = self.data["vinyl"]["token"]
+        self.data = {"vinyl": vinyl, "indexers": indexers, "plex": {"url": plex}, "folders": folders, "nightly": nightly, "alerts": alerts,
                      "album_artist": bool(body.get("album_artist", self.data["album_artist"])),
                      "sab": {"url": url, "key": str(sab.get("key") or "").strip() or self.data["sab"]["key"]}}
         self.save()

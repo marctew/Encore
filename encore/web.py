@@ -34,6 +34,7 @@ from .filing import norm
 from .plex import Plex
 from .sources import Deezer, Indexers, MusicBrainz, Sabnzbd, Settings, SourceError, Web
 from .store import Store
+from .vinyl import Vinyl
 from .youtube import YouTube, playlist_id, youtube_id
 
 PLEX_SYNC = 3600
@@ -91,6 +92,7 @@ def mark_owned(albums):
         if held and not album["owned"]:
             album["owned"] = {"match": "exact", "folder": f"{held['title']} in Plex", "quality": None}
         album["wanted"] = album["id"] in wanted
+        album["vinyl"] = s.vinyl.find(album)
 
 
 def sync_plex(s):
@@ -477,7 +479,7 @@ def library_sync():
 def wanted_card(album):
     """For the page: what was found, without the indexer's own id for it."""
     found = album["found"]
-    return {**album, "found": {k: v for k, v in found.items() if k != "guid"} if found else None}
+    return {**album, "vinyl": svc().vinyl.find(album), "found": {k: v for k, v in found.items() if k != "guid"} if found else None}
 
 
 @bp.get("/api/wanted")
@@ -608,7 +610,8 @@ def status():
 @bp.get("/api/settings")
 def get_settings():
     s = svc()
-    return jsonify({**s.settings.public(), "password": s.auth.enabled})
+    shown = s.settings.public()
+    return jsonify({**shown, "vinyl": {**shown["vinyl"], **s.vinyl.state()}, "password": s.auth.enabled})
 
 
 def visitor():
@@ -706,7 +709,10 @@ def set_password():
 @bp.post("/api/settings")
 def save_settings():
     s = svc()
+    vinyl = s.settings.data["vinyl"]
     s.settings.update(body())
+    if s.settings.data["vinyl"] != vinyl:
+        s.vinyl.changed()
     use_folders(s.settings)
     s.library.built = 0
     s.indexers.cache.clear()
@@ -734,6 +740,14 @@ def test_settings():
         results.append({"name": label, "ok": good, "text": "Ready" if good else "Encore can't write here"})
     if engine.DOWNLOADS == engine.NOWHERE:
         results.append({"name": "Downloads folder", "ok": False, "text": "Not set"})
+    if s.vinyl.address:
+        try:
+            if not s.vinyl.ready:
+                raise SourceError("Needs a read token from Groove Box's Settings")
+            s.vinyl.read()
+            results.append({"name": "Groove Box", "ok": True, "text": f"Connected, {s.vinyl.count} record{'' if s.vinyl.count == 1 else 's'}"})
+        except SourceError as error:
+            results.append({"name": "Groove Box", "ok": False, "text": str(error)})
     if s.plex.server:
         state = s.plex.status()
         text = {"ok": "Connected", "none": "Press Connect Plex at the top of the page"}.get(state, "Can't reach it")
@@ -1577,7 +1591,7 @@ def create_app():
     s = SimpleNamespace(web=web, settings=settings, store=store, plex=plex, auth=Auth(DATA / "auth.json"),
                         owned=Owned(), filling=deque(), fill=threading.Event(), deezer=Deezer(web),
                         brainz=MusicBrainz(web, store), indexers=Indexers(settings, web), youtube=YouTube(store),
-                        sab=Sabnzbd(settings, web), library=Library(), started=False, looker=nightly.Looker(), taken_off={}, missing=(None, {}),
+                        vinyl=Vinyl(settings, store), sab=Sabnzbd(settings, web), library=Library(), started=False, looker=nightly.Looker(), taken_off={}, missing=(None, {}),
                         lockout=du_web.Lockout(on_lock=lambda who: log.warning("Sign-in locked for 15 minutes: too many wrong passwords from %s", who)))
 
     def filed():
@@ -1629,3 +1643,4 @@ def start_workers(app):
     api.start(app)
     threading.Thread(target=plex_rhythm, args=(s,), name="encore-plex", daemon=True).start()
     threading.Thread(target=fill_albums, args=(s,), name="encore-filler", daemon=True).start()
+    threading.Thread(target=s.vinyl.rhythm, name="encore-vinyl", daemon=True).start()

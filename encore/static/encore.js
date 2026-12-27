@@ -100,13 +100,17 @@ async function toggleWanted(album, button) {
   });
 }
 
+// The record's page in Groove Box, for an album you own on vinyl. Vinyl isn't a file Plex can play, so it changes nothing else.
+const vinylBadge = album => album.vinyl ? el('a', { class: 'badge-accent vinyl', href: album.vinyl, target: '_blank', rel: 'noopener noreferrer',
+  title: 'Open it in Groove Box', 'aria-label': `You own ${album.title} on vinyl. Open it in Groove Box` }, 'On vinyl') : null;
+
 function albumCard(album) {
   return el('article', { class: 'card album' },
     el('button', { type: 'button', class: 'open', 'aria-label': `Open ${album.title}`, onclick: () => openAlbum(album) }, cover(album.cover)),
     el('div', { class: 'album-body' },
       el('button', { type: 'button', class: 'open', onclick: () => openAlbum(album) }, el('h3', { class: 'h3 album-title' }, album.title)),
       el('div', { class: 'small muted' }, [album.artist, album.year].filter(Boolean).join(' · ')),
-      album.kind ? el('div', { class: 'row meta' }, el('span', { class: 'badge-muted' }, album.kind)) : null,
+      album.kind || album.vinyl ? el('div', { class: 'row meta' }, album.kind ? el('span', { class: 'badge-muted' }, album.kind) : null, vinylBadge(album)) : null,
       ownedNote(album),
       el('div', { class: 'row actions' }, albumAction(album), wantButton(album), plexLink(album.plex_url, album.title))));
 }
@@ -207,6 +211,7 @@ function renderDetail(force = false) {
       summary ? el('div', { class: 'small muted tabular' }, summary) : null,
       facts ? el('div', { class: 'small muted' }, facts) : null,
       album.editions > 1 ? el('div', { class: 'small muted' }, `${album.editions} editions are known, and a download can fit any of them.`) : null,
+      album.vinyl ? el('div', { class: 'row meta' }, vinylBadge(album)) : null,
       ownedNote(album),
       el('div', { class: 'row actions' }, wantButton(album),
         detail.data && !detail.error && !detail.free ? switchView : null,
@@ -1385,7 +1390,7 @@ function renderArtistPage() {
   if (page.error) return $('viewArtist').replaceChildren(back, note(page.error, 'bad'));
   const { artist } = page;
   const chosen = page.albums.filter(a => !studioOnly || a.kind === 'Album');
-  const have = chosen.filter(a => a.owned && a.owned.match === 'exact').length;
+  const have = chosen.filter(a => a.owned && a.owned.match === 'exact').length, vinyl = chosen.filter(a => a.vinyl).length;
   const hide = hideOwned;
   const shown = chosen.filter(a => !(hide && a.owned && a.owned.match === 'exact'));
   const missing = chosen.filter(a => !a.owned && !a.wanted && !activeJob(a.id));
@@ -1400,7 +1405,7 @@ function renderArtistPage() {
         el('h1', { class: 'h1' }, artist.name),
         el('div', { class: 'muted' }, artistFacts(artist)),
         tagList(artist),
-        el('div', { class: 'small muted' }, `You have ${have} of ${plural(chosen.length, 'album')} here`),
+        el('div', { class: 'small muted' }, `You have ${have} of ${plural(chosen.length, 'album')} here${vinyl ? `, and ${vinyl} on vinyl` : ''}`),
         artist.plex_url ? el('div', { class: 'row actions' }, plexLink(artist.plex_url, artist.name)) : null)),
     el('div', { class: 'row-between toolbar' },
       el('div', { class: 'row' },
@@ -1749,7 +1754,8 @@ function wantedRow(album) {
     el('div', { class: 'du-row-main' },
       el('button', { type: 'button', class: 'open', onclick: () => openAlbum(album) }, el('div', { class: 'du-row-title album-title' }, album.title)),
       el('div', { class: 'du-row-sub' }, [album.artist, album.year].filter(Boolean).join(', ')),
-      el('div', { class: `du-row-sub ${tone}` }, text)),
+      el('div', { class: `du-row-sub ${tone}` }, text),
+      album.vinyl ? el('div', { class: 'row meta' }, vinylBadge(album)) : null),
     el('div', { class: 'du-row-end' },
       found ? found.tier === 'good' ? btn('Get', event => getFound(album, event.currentTarget), 'primary', { 'aria-label': `Get ${album.title}` })
         : btn('Check', () => openAlbum(album), 'ghost', { 'aria-label': `Check ${album.title}` }) : null,
@@ -1920,9 +1926,13 @@ async function loadArrivals() {
   if (!searched && !$('query').value.trim()) $('results').replaceChildren(idle());
 }
 
+// An album search has an address, /?find=<artist and album>: it survives a reload, and other apps can link to one.
+const searchAddress = q => history.replaceState(history.state, '', q ? `/?find=${encodeURIComponent(q)}` : '/');
+
 $('find').onsubmit = event => {
   event.preventDefault();
   go('find');
+  searchAddress(mode === 'albums' ? $('query').value.trim() : '');
   runSearch();
 };
 
@@ -1933,13 +1943,14 @@ $('query').oninput = () => {
   $('fresh').replaceChildren();
   $('hiddenCount').textContent = '';
   if (q && view !== 'find') go('find');
+  if (view === 'find' && location.search) searchAddress('');
   $('results').replaceChildren(!q ? idle()
     : note(found.length ? 'Press Enter to search everywhere too.' : `No one called “${q}” in your library. Press Enter to search everywhere.`));
 };
 
-function setMode(next) {
+function setMode(next, { keep = true } = {}) {
   mode = next;
-  store('encore-mode', next);
+  if (keep) store('encore-mode', next);
   document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-checked', b.dataset.mode === next));
   $('query').placeholder = next === 'artist' ? 'Artist name' : 'Artist or album';
 }
@@ -1958,9 +1969,15 @@ $('clearDone').onclick = event => act('/api/queue/clear', 'POST', event.currentT
 
 $('results').replaceChildren(idle());
 const start = $('layout').dataset;
-history.replaceState({ view: start.view, artist: start.artist || null, best: true }, '', location.pathname + location.hash);
+history.replaceState({ view: start.view, artist: start.artist || null, best: true }, '', location.pathname + location.search + location.hash);
+const asked = start.view === 'find' ? (new URLSearchParams(location.search).get('find') || '').trim().slice(0, 200) : '';
 if (start.view === 'artist' && start.artist) openArtistPage(start.artist, false, true, { push: false });
 else go(start.view || 'find', { push: false });
+if (asked) {
+  setMode('albums', { keep: false });
+  $('query').value = asked;
+  runSearch();
+}
 renderJobs();
 refreshHealth();
 loadWanted();

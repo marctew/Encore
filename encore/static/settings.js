@@ -1,6 +1,6 @@
 // Encore's Settings page: connections, folders and the password. Saved keys never come back to the page;
 // a blank key field keeps the saved one (Design Uniformity 7.2).
-import { $, api, busy, el, refreshHealth, showNeeds, toast, whileVisible } from './shell.js';
+import { $, api, busy, el, plural, refreshHealth, showNeeds, toast, whileVisible } from './shell.js';
 
 let rows = [], inputs = {};
 
@@ -31,6 +31,7 @@ async function save() {
   await api('/api/settings', { method: 'POST', body: JSON.stringify({
     indexers: rows.map(r => ({ name: r.name.value, url: r.url.value, key: r.key.value })),
     sab: { url: inputs.sabUrl.value, key: inputs.sabKey.value }, plex: { url: inputs.plexUrl.value },
+    vinyl: { url: inputs.vinylUrl.value, token: inputs.vinylToken.value },
     folders: { music: inputs.music.value, imports: inputs.imports.value, downloads: inputs.downloads.value },
     album_artist: $('albumArtist').checked,
     nightly: { wanted: $('nightWanted').checked, releases: $('nightReleases').checked, get: document.querySelector('[name=get]:checked').value === 'get' },
@@ -52,7 +53,9 @@ async function load() {
   const [topicBox, topic] = field('Topic', { value: current.alerts.topic, placeholder: 'encore' });
   const [tokenBox, ntfyToken] = field('Access token', { type: 'password', placeholder: current.alerts.has_token ? 'Saved – leave blank to keep' : 'Only if the topic needs one' });
   const [addressBox, address] = field("Encore's own address", { value: current.alerts.address, placeholder: location.origin }, 'So the alert can open Encore. Use the one that works away from home.');
-  inputs = { sabUrl, sabKey, plexUrl, music, imports, downloads, ntfyUrl, topic, ntfyToken, address };
+  const [vinylBox, vinylUrl] = field('Address', { value: current.vinyl.url, placeholder: 'http://groovebox:8080' }, "The one on your own network is best: Encore reads it from here every 15 minutes.");
+  const [vinylTokenBox, vinylToken] = field('Read token', { type: 'password', placeholder: current.vinyl.has_token ? 'Saved – leave blank to keep' : 'Paste the token' });
+  inputs = { vinylUrl, vinylToken, sabUrl, sabKey, plexUrl, music, imports, downloads, ntfyUrl, topic, ntfyToken, address };
   $('alerts').replaceChildren(ntfyBox, topicBox, tokenBox, addressBox);
   $('albumArtist').checked = current.album_artist;
   $('nightWanted').checked = current.nightly.wanted;
@@ -61,6 +64,11 @@ async function load() {
   $('nightChoice').disabled = !current.nightly.wanted;
   $('sab').replaceChildren(sabUrlBox, sabKeyBox);
   $('plex').replaceChildren(plexBox);
+  $('vinyl').replaceChildren(vinylBox, vinylTokenBox);
+  const { problem, records, read_at: readAt } = current.vinyl;
+  $('vinylState').hidden = !(problem || readAt);
+  $('vinylState').classList.toggle('text-warning', !!problem);
+  $('vinylState').textContent = problem ? `${problem}.` : `${plural(records, 'record')}, last read ${new Date(readAt * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}.`;
   $('folders').replaceChildren(musicBox, importBox, downloadBox);
   renderPassword(current.password);
 }
