@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 import requests
 from flask import Blueprint, Response, redirect, render_template, request, url_for
 
-from . import __version__, engine, match
+from . import __version__, engine, nightly
 from .config import DATA, PHOTOS
 from .du_api import (RETRY_AFTER_S, WEBHOOK_TIMEOUT_S, ApiCore, cached, core, display, event_stream, identity,
                      image_response, init_api, iso, parse_iso, prune_image_cache, sign, standard,
@@ -36,14 +36,13 @@ CACHE = Path(os.environ.get("ENCORE_CACHE", "/var/cache/encore"))
 TOKEN_PREFIX = "enc_"
 STATUS_REFRESH = 30
 FEED_REFRESH = {"downloads": 15, "arrivals": 300, "failed": 60, "wanted": 600}
-EVENT_TYPES = ["job.queued", "download.started", "download.finished", "download.failed", "wanted.added"]
+EVENT_TYPES = ["job.queued", "download.started", "download.finished", "download.failed", "wanted.added", "wanted.found"]
 DISPLAY_SIZES = ["800x480", "1280x720", "1920x1080"]
 RUNNING = ("downloading", "verifying", "filing", "scanning")
 STATE_TEXT = {"queued": "Waiting", "downloading": "Downloading", "verifying": "Checking every track",
               "filing": "Filing", "scanning": "Plex is scanning", "done": "Done", "failed": "Failed",
               "review": "Waiting for you to check where each track starts"}
 KEEP_EVENTS = 200
-WANTED_PAUSE = 2
 
 
 class Refused(Exception):
@@ -310,7 +309,8 @@ def feed_wanted(limit):
              "at_label": at_label(a["added"]), "tone": "accent", "image": f"/api/v1/images/cover/{a['id']}",
              "url": f"{base_url()}/wanted",
              "meta": {"album_id": a["id"], "artist_id": a.get("artist_id") or None, "artist": a["artist"],
-                      "album": a["title"], "year": a.get("year") or None}} for a in albums], cursor
+                      "album": a["title"], "year": a.get("year") or None, "looked_at": iso(a["searched_at"]) if a["searched_at"] else None,
+                      "found": a["found"]["tier"] if a["found"] else None}} for a in albums], cursor
 
 
 FEEDS = {
@@ -383,7 +383,8 @@ def album_id_from(body):
 def details_of(album_id):
     s = svc()
     details = s.brainz.album(album_id)
-    s.store.save_album({k: details[k] for k in ("id", "title", "artist", "artist_id", "year", "kind", "cover")})
+    if not s.store.album(album_id):
+        s.store.save_album({k: details[k] for k in ("id", "title", "artist", "artist_id", "year", "kind", "cover")})
     return details
 
 
@@ -412,18 +413,6 @@ def wanted_item(details):
             "meta": {"album_id": details["id"], "artist": details["artist"], "album": details["title"]}}
 
 
-def best_release(details):
-    """The release the page would mark Best match: rated good, not failed before. None if there isn't one."""
-    from .web import ORDER, failed_offers
-    s = svc()
-    items, _ = s.indexers.search(details["artist"], details["title"])
-    failed = failed_offers(s.queue)
-    rated = [(match.score(details, item), item) for item in items if item["key"] not in failed]
-    good = [(verdict, item) for verdict, item in rated if verdict["tier"] == "good"]
-    good.sort(key=lambda pair: (ORDER[pair[0]["tier"]], -pair[0]["score"], -pair[1]["size"]))
-    return good[0][1] if good else None
-
-
 def ready_to_download():
     s = svc()
     if not s.indexers.active():
@@ -443,12 +432,13 @@ def get_album(details):
     have = owned(details)
     if have:
         return False, f"You already have {name} ({have['folder']})."
-    offer = best_release(details)
-    if not offer:
+    best, _ = nightly.best_release(s, details)
+    if not best or best[0]["tier"] != "good":
         want(details)
         return False, f"Nothing good on your indexers for {name}, so it's on Wanted."
+    offer = best[1]
     s.queue.offers[offer["key"]] = offer
-    s.queue.add(details, offer, True)
+    s.queue.add(details, offer, s.settings.data["album_artist"])
     return True, f"Queued {name}."
 
 
@@ -481,40 +471,16 @@ def act_retry_job(body):
     return f"Retrying {job['artist']} – {job['title']}.", {"job_id": job_id}
 
 
-searching = threading.Lock()
-
-
-def search_wanted(app):
-    """Runs in its own thread: every wanted album that isn't queued or owned, one at a time."""
-    with app.app_context(), app.test_request_context(base_url=getattr(app, "encore_base_url", "http://localhost/")):
-        s = svc()
-        queued = 0
-        try:
-            for album in s.store.wanted():
-                try:
-                    details = details_of(album["id"])
-                    done, _ = get_album(details) if not active_job(album["id"]) else (False, "")
-                    queued += done
-                    s.store.db.execute("UPDATE wanted SET searched_at = ? WHERE album_id = ?", (time.time(), album["id"]))
-                except SourceError as error:
-                    log.warning("Wanted search skipped %s: %s", album.get("title"), error)
-                time.sleep(WANTED_PAUSE)
-            log.info("Wanted search queued %d album(s)", queued)
-        finally:
-            searching.release()
-
-
 def act_search_wanted(body):
     from flask import current_app
     ready_to_download()
     count = len(svc().store.wanted_ids())
     if not count:
         return "Nothing is on Wanted.", {"albums": 0}
-    if not searching.acquire(blocking=False):
-        raise Refused("busy", "Wanted is already being searched. Try again when it's finished.", 503)
     app = current_app._get_current_object()
     app.encore_base_url = request.host_url
-    threading.Thread(target=search_wanted, args=(app,), name="encore-wanted-search", daemon=True).start()
+    if not svc().looker.start(app, get=True):
+        raise Refused("busy", "Wanted is already being searched. Try again when it's finished.", 503)
     return (f"Searching {count} wanted album{'' if count == 1 else 's'}; anything that rates good is queued.",
             {"albums": count})
 
@@ -901,6 +867,7 @@ def start(app):
     stop_streams_on_sigterm(core_of(app))
     threading.Thread(target=deliveries, args=(app,), name="encore-webhooks", daemon=True).start()
     threading.Thread(target=tidy, args=(app,), name="encore-api-tidy", daemon=True).start()
+    threading.Thread(target=nightly.rhythm, args=(app,), name="encore-nightly", daemon=True).start()
 
 
 def core_of(app):

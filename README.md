@@ -6,7 +6,8 @@ It searches with several spellings, matches release titles on artist, album, siz
 
 - Search your library and MusicBrainz from one box
 - Browse your Plex library and see which albums you're missing
-- A Wanted list, and a queue you can drag to reorder
+- A Wanted list that Encore looks for every night, and a queue you can drag to reorder
+- New albums by the artists you already have
 - Music videos filed so they appear in Plex
 - Build an album from YouTube links when Usenet doesn't have it
 - Split one YouTube video of a whole album into its tracks, after you've checked where each one starts
@@ -43,12 +44,22 @@ Open `http://your-server:3346`, go to **Settings**, and add:
 | Music library | Where albums are filed, as `Artist/Album (Year)` |
 | Import folder | Albums that need you to decide, such as ones you already own |
 | Downloads | Where SABnzbd puts Encore's downloads |
+| Every night | What Encore looks for by itself, and whether it gets a good match or waits for you |
+| Alerts | Optional. An [ntfy](https://ntfy.sh) server, topic and token |
 
 Press **Save and test** to check everything connects.
 
 - The account Encore runs as (`encore`) needs write access to all three folders.
 - SABnzbd and Encore must see the Downloads folder at the same path.
 - Plex can see your music at a different path, as long as the folder has the same name.
+
+## Every night
+
+At 03:00 (in `ENCORE_TIME_ZONE`) Encore looks for everything on **Wanted**. Each album then says what turned up: a good match with a **Get** button, a close match to check, or nothing yet and when it last looked. **Look now** does the same at any time. Encore waits for you unless Settings says to get good matches; close ones always wait. If an indexer doesn't answer, the album says so and keeps what was found before.
+
+It also reads the album lists of the artists in your library again, each about once a week. Studio albums and EPs from the last 90 days or the next 60 that you don't have are under **New releases** on the Wanted page, and Library's **Albums missing** counts what you lack. A big library takes a few nights to read the first time.
+
+With an ntfy topic set, one push at 08:00 says what the night turned up. A night with nothing new sends nothing.
 
 ## YouTube
 
@@ -58,7 +69,7 @@ Each video is downloaded once, at up to 1080p. Its sound is copied out without r
 
 When someone has uploaded the whole album as one video, choose **One video of the whole album** at the top of the builder and paste its link, or press **Find**. Encore shows whether the description has a timestamp for each track. **Queue** downloads only the sound, then works out where each track starts. If the description has one timestamp per track, it uses those. If not, it adds up the MusicBrainz track lengths, starting each track where the last one ended. Either way, each start then moves to the nearest gap in the sound, if there's one within a few seconds. Gaps alone would split gapless albums and quiet passages in the wrong places, so they only fine-tune.
 
-The job then waits in the queue under **Waiting for you**. **Check the tracks** shows the album's waveform with a marker at each start, and a row for each track: where it starts, how long it comes out against the MusicBrainz length, and how sure Encore is ("Timestamp and gap" is best, "Guess, no gap near" means listen first). The play button plays a few seconds either side of the join. Move a start with the ½ s and 2 s buttons, the arrow keys on its marker, by dragging the marker, or with **Next gap**. The first track's start and the album's end can be moved too, to trim talk or applause. Every change is saved as you go. **File the album** cuts the tracks without re-encoding (AAC as YouTube has it, accurate to about 23 ms), tags them from MusicBrainz, adds the cover and files the album like any other. No music videos are filed for a whole-album upload. If anything fails after the check, **Retry** goes back to the check with your changes kept, without downloading again. **Clear** removes the download.
+The job then waits in the queue under **Needs you**. **Check the tracks** shows the album's waveform with a marker at each start, and a row for each track: where it starts, how long it comes out against the MusicBrainz length, and how sure Encore is ("Timestamp and gap" is best, "Guess, no gap near" means listen first). The play button plays a few seconds either side of the join. Move a start with the ½ s and 2 s buttons, the arrow keys on its marker, by dragging the marker, or with **Next gap**. The first track's start and the album's end can be moved too, to trim talk or applause. Every change is saved as you go. **File the album** cuts the tracks without re-encoding (AAC as YouTube has it, accurate to about 23 ms), tags them from MusicBrainz, adds the cover and files the album like any other. No music videos are filed for a whole-album upload. If anything fails after the check, **Retry** goes back to the check with your changes kept, without downloading again. **Clear** removes the download.
 
 For a whole-album upload MusicBrainz doesn't have (a busker's album, or an artist it has never heard of), press **Album from YouTube** at the top of Find and paste the link. Encore fills in the album and artist from the video's title, the year from its description ("Recorded in 2000"), and the track names from the description's track list, with or without timestamps, or else from its chapters. Change any of it. Leave the track list empty and Encore decides how many tracks there are from the clear gaps (a second or more). With no track lengths to go by, the starts are the video's chapters if there's one for each track, and otherwise the longest gaps, one fewer than the tracks. If there aren't enough gaps, the rest are put halfway and marked as guesses. The check works as above, and for these albums you can also name each track, **Join with next** to make two tracks one, and **Split here** to start a new track where it's playing (or where you last clicked the waveform). It's filed as `Artist/Album (Year)`, tagged from what you typed, with the video's thumbnail cut square as the cover.
 
@@ -91,7 +102,7 @@ systemctl restart encore
 These run against fakes and throwaway folders, so they touch nothing real:
 
 ```bash
-cd /opt/encore && venv/bin/python tools/check_usenet.py && venv/bin/python tools/check_auth.py && venv/bin/python tools/check_youtube.py && venv/bin/python tools/check_api_encore.py
+cd /opt/encore && tools/check_all.sh
 ```
 
 ## Updating and running

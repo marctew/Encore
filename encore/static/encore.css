@@ -3,15 +3,18 @@
  * service status. Colours are only ever the shared tokens. */
 
 /* ------------------------------------------------------------- shell */
-.topbar-brand { margin: 0; padding: 0; font-size: 16px; }
-.topbar-brand img { width: 28px; height: 28px; }
 .topbar form { margin: 0; }
 .nav-label { flex: 1; }
 .nav-count { min-width: 20px; padding: 0 6px; border-radius: 9999px; background: rgb(var(--accent)); color: rgb(var(--on-accent));
   font-size: 11px; line-height: 18px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+/* Something in the count waits for you */
+.nav-count.stuck { background: rgb(var(--danger)); color: rgb(var(--bg)); }
 .bn-icon { position: relative; display: flex; }
 .bottom-nav .nav-count { position: absolute; top: -6px; left: 14px; min-width: 18px; padding: 0 5px; line-height: 16px; font-size: 10px; }
 @media (min-width: 1280px) { .nav-queue { display: none; } }
+#needs:not(:empty) { margin-bottom: 24px; }
+/* From 1280px the queue is beside the page, with what needs you at its top. */
+@media (min-width: 1280px) { .main:has(.queue-panel) #needs { display: none; } }
 
 /* Service status, above the footer (app-specific controls go there, 7.15) */
 .side-status { margin-top: 16px; padding: 0 12px; display: grid; gap: 6px; font-size: 12px; line-height: 16px; color: rgb(var(--muted)); }
@@ -47,6 +50,8 @@
 .find-icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: rgb(var(--faint)); pointer-events: none; }
 .find-hide { align-items: center; white-space: nowrap; color: rgb(var(--muted)); }
 .find-hide input { margin-top: 0; }
+.hide-owned { align-items: center; color: rgb(var(--muted)); }
+.hide-owned input { margin-top: 0; }
 .seg-text button { padding: 6px 12px; font: 500 14px/20px var(--font); color: rgb(var(--muted)); }
 .seg-text button:hover { color: rgb(var(--text)); }
 .seg-text button[aria-checked="true"] { color: rgb(var(--text)); }
@@ -196,7 +201,6 @@ a.yt-video-title:hover { color: rgb(var(--accent)); }
 
 /* ---------------------------------------------------------- the queue */
 .queue-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.queue-setting { margin: 12px 0 4px; }
 .part-title { margin: 20px 0 4px; }
 .part-title:first-child { margin-top: 12px; }
 .job { display: flex; gap: 10px; align-items: flex-start; padding: 12px 0; border-top: 1px solid rgb(var(--border)); }
@@ -243,15 +247,35 @@ a.yt-video-title:hover { color: rgb(var(--accent)); }
 .single-field { max-width: 480px; }
 .single-ticks { display: grid; gap: 10px; }
 
-/* Library tiles */
+/* Library */
+.library-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px; }
+.library-tools .find-box { flex: 1 1 220px; max-width: 420px; }
+.library-tools .du-chips { min-width: 0; max-width: 100%; }
 .tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
-.tile { display: grid; gap: 8px; padding: 12px; color: inherit; font: inherit; text-align: center; cursor: pointer; transition: border-color 150ms var(--ease); }
-.tile-name { font-weight: 600; overflow-wrap: anywhere; }
+.tile { display: grid; gap: 8px; align-content: start; padding: 12px; color: inherit; font: inherit; text-align: center; cursor: pointer; transition: border-color 150ms var(--ease); }
+.tile-name { font-weight: 600; overflow-wrap: anywhere; hyphens: auto; }
+.tile-missing { display: block; color: rgb(var(--warning)); }
 
 /* Wanted */
-.wanted-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 12px 16px; }
-.wanted-body { min-width: 0; }
-.wanted-row .actions { margin: 0; }
+.wanted-tabs { width: max-content; max-width: 100%; margin-bottom: 16px; }
+#viewWanted .thumb.cover { width: 48px; flex: none; }
+.wanted-list { display: grid; gap: 16px; }
+.wanted-list > * { min-width: 0; }
+.plain-link { color: rgb(var(--accent)); }
+.flat { margin: 0; }
+#viewWanted .menu-item { white-space: nowrap; }
+details.menu-wrap > summary { list-style: none; }
+details.menu-wrap > summary::-webkit-details-marker { display: none; }
+
+/* What has arrived lately, on Find before a search */
+.arrivals { display: grid; gap: 16px 12px; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+.arrival { display: grid; gap: 2px; align-content: start; justify-items: start; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; }
+button.arrival { cursor: pointer; }
+.arrival .thumb { margin-bottom: 6px; }
+.arrival-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arrival > .arrival-title:not(.small) { font-weight: 500; }
+a.arrival:hover .arrival-title:not(.small), button.arrival:hover .arrival-title:not(.small) { color: rgb(var(--accent)); }
+.arrival:focus-visible { outline: none; border-radius: var(--r-sm); box-shadow: 0 0 0 2px rgb(var(--accent) / 0.6); }
 
 /* -------------------------------------------------------- phones */
 @media (max-width: 639px) {
@@ -262,8 +286,10 @@ a.yt-video-title:hover { color: rgb(var(--accent)); }
   .artist-head { grid-template-columns: 96px minmax(0, 1fr); gap: 16px; }
   .release { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .release .btn { justify-self: start; }
-  .wanted-row { grid-template-columns: 52px minmax(0, 1fr); }
-  .wanted-row .actions { grid-column: 1 / -1; }
+  .library-tools .input { font-size: 16px; }
+  .library-tools .find-box { max-width: none; }
+  .arrivals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wanted-tabs { width: 100%; }
   .encore-dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; }
   /* Full screen on a phone, and as a home screen app the page runs under the status bar and the home
      indicator: keep the close button and the content clear of both. */
@@ -290,22 +316,18 @@ a.yt-video-title:hover { color: rgb(var(--accent)); }
 @media (pointer: coarse) { .btn-sm { min-height: 40px; } }
 
 /* ------------------------------------------------------- sign in */
-.signin { display: grid; place-items: center; padding: 16px; }
-.signin-card { width: min(360px, 100%); }
-.signin-brand { margin: 0 0 24px; padding: 0; }
-.signin-button { width: 100%; margin-top: 16px; }
-.signin-card [data-sso] .btn { width: 100%; }   /* Sign in with Pocket ID, as wide as Sign in */
-.signin-problem { min-height: 16px; margin: 12px 0 0; color: rgb(var(--danger)); }
+.du-signin-brand { margin-bottom: 24px; }
+.signin-problem { min-height: 16px; margin: 0; color: rgb(var(--danger)); }
 
 /* ------------------------------------------------------- settings */
-.settings { display: grid; gap: 24px; max-width: 720px; }
-.settings-group { display: grid; gap: 24px; }
 .card-intro { margin: 4px 0 16px; }
-.settings .field { display: block; }
-.settings .field + .field { margin-top: 16px; }
-.settings-save { margin-top: -8px; }
+.du-settings .field { display: block; }
+.du-settings .field + .field { margin-top: 16px; }
+.card-first { margin-top: 16px; }
+.night-choice { display: grid; gap: 12px; margin: 12px 0 12px 24px; padding: 0; border: 0; }
+.night-choice:disabled { opacity: 0.5; }
 .indexer .field + .field { margin-top: 12px; }
-.report { margin: -8px 0 0; padding: 0; list-style: none; font-size: 14px; }
+.report { margin: 0; padding: 0; list-style: none; font-size: 14px; }
 .report:empty { display: none; }
 .report li + li { margin-top: 4px; }
 .report .fine { color: rgb(var(--success)); }

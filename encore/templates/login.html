@@ -18,34 +18,18 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='design/accents.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='encore.css') }}">
 </head>
-<body class="signin">
-<div class="card card-pad signin-card stack">
-  <div class="brand signin-brand"><img src="{{ url_for('static', filename='img/icon.svg') }}" alt=""><span class="brand-gradient">Encore</span></div>
+<body class="du-signin">
+<main class="card card-pad stack">
+  <div class="du-signin-brand"><img src="{{ url_for('static', filename='img/icon.svg') }}" alt=""><span class="brand-gradient">Encore</span></div>
   {#- Sign in with Pocket ID (APP-STANDARD 14): its own plain form post, above the password form. Nothing while it's off. -#}
   {% include "partials/sso_button.html" %}
-  <form id="login" data-next="{{ next }}">
+  <form id="login" class="stack" data-next="{{ next }}">
     <label class="field"><span class="label">Password</span>
       <input class="input" id="password" type="password" autocomplete="current-password" autofocus required></label>
-    <button class="btn {{ 'btn-ghost' if sso_enabled() else 'btn-primary' }} signin-button" id="submit">Sign in</button>
+    <button class="btn {{ 'btn-ghost' if sso_enabled() else 'btn-primary' }}" id="submit">Sign in</button>
     <p class="signin-problem small" id="problem" role="alert"></p>
   </form>
-</div>
-<script>
-document.getElementById('login').onsubmit = async event => {
-  event.preventDefault();
-  const problem = document.getElementById('problem'), button = document.getElementById('submit');
-  problem.textContent = '';
-  button.disabled = true;
-  try {
-    const res = await fetch('/api/login', { method: 'POST', headers: { 'X-Encore': '1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: document.getElementById('password').value }) });
-    // Back to the page that asked for the sign-in: the server's safe_next() has already checked it's one of Encore's own.
-    const next = document.getElementById('login').dataset.next || '/';
-    if (res.ok) return location.replace(/^\/(?![\/\\])/.test(next) ? next : '/');
-    problem.textContent = (await res.json()).error || 'That didn’t work.';
-  } catch { problem.textContent = 'Encore isn’t answering.'; }
-  button.disabled = false;
-};
-</script>
+</main>
+<script src="{{ url_for('static', filename='login.js') }}" defer></script>
 </body>
 </html>

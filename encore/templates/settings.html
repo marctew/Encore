@@ -4,8 +4,8 @@
 <div class="page-header">
   <div><h1 class="h1">Settings</h1><p>Where Encore searches, downloads and files albums</p></div>
 </div>
-<div class="settings">
-  <form id="connections" class="settings-group" autocomplete="off">
+<div class="du-settings">
+  <form id="connections" class="du-stack" autocomplete="off">
     <section class="card card-pad">
       <div class="row-between"><h2 class="h2">Indexers</h2></div>
       <p class="hint card-intro">Newznab indexers Encore searches for albums and videos. Keys are kept on the server and never shown again.</p>
@@ -27,7 +27,32 @@
       <p class="hint card-intro">Paths as this server sees them.</p>
       <div id="folders"></div>
     </section>
-    <div class="row settings-save">
+    <section class="card card-pad">
+      <h2 class="h2">Filing</h2>
+      <label class="check card-first"><input type="checkbox" id="albumArtist">
+        <span>Use the album artist on every track<span class="hint" style="display:block">Except on compilations. Applies to albums added from now on.</span></span></label>
+    </section>
+    <section class="card card-pad" id="nightly">
+      <h2 class="h2">Every night</h2>
+      <p class="hint card-intro">Encore starts at 03:00 and takes a few minutes.</p>
+      <div class="stack">
+        <label class="check"><input type="checkbox" id="nightWanted"><span>Look for everything on Wanted</span></label>
+        <fieldset class="night-choice" id="nightChoice">
+          <legend class="sr-only">When something turns up</legend>
+          <label class="check"><input type="radio" name="get" value="tell"><span>Tell me and wait</span></label>
+          <label class="check"><input type="radio" name="get" value="get"><span>Get it, if it's a good match<span class="hint" style="display:block">Close matches always wait for you.</span></span></label>
+        </fieldset>
+        <label class="check"><input type="checkbox" id="nightReleases"><span>Look for new albums by artists you have
+          <span class="hint" style="display:block">Each artist is checked about once a week. New studio albums and EPs are listed on Wanted.</span></span></label>
+      </div>
+    </section>
+    <section class="card card-pad">
+      <h2 class="h2">Alerts</h2>
+      <p class="hint card-intro">One push through ntfy, at 08:00, when the night turned something up. Leave the topic blank for none.</p>
+      <div id="alerts"></div>
+      <button type="button" class="btn btn-ghost btn-sm" id="testAlert" style="margin-top:16px">Save and send a test</button>
+    </section>
+    <div class="row">
       <button type="submit" class="btn btn-primary" id="save">Save</button>
       <button type="button" class="btn btn-ghost" id="saveTest">Save and test</button>
     </div>

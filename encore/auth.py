@@ -6,6 +6,8 @@ it's forgotten. Changing the password makes a new signing key, so every session 
 Sign in with Pocket ID (design-uniformity APP-STANDARD 14, du_auth.py): Encore is a single-password app, so
 the linked Pocket ID subjects are a list (`sso_subs`) beside the hash. Changing the password keeps them;
 deleting auth.json (or removing the password) forgets them with it.
+
+Counting wrong passwords is du_web.Lockout's job, not this file's.
 """
 import hashlib
 import hmac
@@ -16,8 +18,6 @@ import time
 
 SESSION_DAYS = 90
 MIN_LENGTH = 8
-MAX_FAILS = 5
-LOCK_SECONDS = 60
 
 
 def scrypt(password, salt):
@@ -28,7 +28,6 @@ class Auth:
     def __init__(self, path):
         self.path = path
         self.data = json.loads(path.read_text()) if path.exists() else None
-        self.fails = {}
 
     @property
     def enabled(self):
@@ -86,15 +85,3 @@ class Auth:
             return False
         expires, _, signature = token.partition(".")
         return expires.isdigit() and int(expires) > time.time() and hmac.compare_digest(signature, self.sign(int(expires)))
-
-    def locked(self, address):
-        count, until = self.fails.get(address, (0, 0))
-        return count >= MAX_FAILS and time.time() < until
-
-    def failed(self, address):
-        count, until = self.fails.get(address, (0, 0))
-        count = 1 if count >= MAX_FAILS and time.time() >= until else count + 1
-        self.fails[address] = (count, time.time() + LOCK_SECONDS)
-
-    def passed(self, address):
-        self.fails.pop(address, None)

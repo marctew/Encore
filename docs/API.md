@@ -34,7 +34,7 @@ Every item: `id`, `title` ("Artist – Album"), `subtitle`, `at`, `at_label`, `t
 
 `meta` on job items (`downloads`, `failed`): `job_id`, `album_id`, `artist`, `album`, `kind` (`album`, `youtube`, `youtube_album`, `youtube_list`, `video` or `single`), `state` (`queued`, `downloading`, `verifying`, `filing`, `scanning`, `review`, `failed`), `percent`, `quality`.
 On `arrivals`: `job_id`, `album_id`, `artist`, `album`, `kind`, `where` (`library` or `import`), `folder`, `quality`, `message`.
-On `wanted`: `album_id`, `artist_id`, `artist`, `album`, `year`.
+On `wanted`: `album_id`, `artist_id`, `artist`, `album`, `year`, `looked_at` (when the indexers were last asked, or null) and `found` (`good`, `maybe` or null: the best release at that look).
 
 `album_id` is the MusicBrainz release group id throughout.
 
@@ -54,7 +54,7 @@ Write token in the header. Send a JSON object; an `Idempotency-Key` header makes
 | `want_album` | `{"album_id": "<mbid>"}` | – | Adds the album to Wanted. Nothing downloads. `result`: `{album_id, added}` (`false` if it was already there) |
 | `get_album` | `{"album_id": "<mbid>"}` | 30 an hour | Searches the indexers and queues the release the page would mark **Best match** (rated good, not failed before). If nothing rates good, the album goes on Wanted instead. If it's already queued or owned, nothing happens and the message says so. `result`: `{album_id, queued}` |
 | `retry_job` | `{"job_id": "..."}` | – | Retries a failed job, like its Retry button. `job_id` is in the `downloads` and `failed` feeds |
-| `search_wanted` | `{}` | 4 an hour | Searches for every album on Wanted, one at a time in the background, and queues each one that has a good release. Answers straight away with how many it's searching. One search at a time: a second one while it runs gets `503 busy` |
+| `search_wanted` | `{}` | 4 an hour | Whatever Settings says about waiting, searches for every album on Wanted, one at a time in the background, and queues each one that has a good release. Answers straight away with how many it's searching. One search at a time: a second one while it runs gets `503 busy` |
 
 Refusals use the standard's `{"error", "code"}`: `bad_request` for a bad `album_id`, or when Encore's indexers, SABnzbd or folders aren't set up; `not_found` for an unknown action or job; `upstream` (502) when MusicBrainz or the indexers didn't answer, which isn't remembered against the `Idempotency-Key`, so retrying it can work.
 
@@ -69,6 +69,7 @@ Server-sent events, read token. Replays up to 200 after `Last-Event-ID` (or `?la
 | `download.finished` | A job is filed: in the library or MusicImport (`meta` doesn't say which here; `title` does, and the `arrivals` feed has `where`) |
 | `download.failed` | A job fails; `subtitle` is the reason |
 | `wanted.added` | An album goes on Wanted: from the page, `want_album`, or `get_album` finding nothing good |
+| `wanted.found` | A look turns up a good release for a wanted album that had none, and Encore is set to wait. If it's set to get them, that's `job.queued` |
 
 ## Webhooks
 

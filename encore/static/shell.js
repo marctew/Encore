@@ -59,8 +59,38 @@ export async function busy(button, work) {
   try { return await work(); } catch (error) { toast(error.message, 'error'); return undefined; } finally { if (button && button.isConnected) button.disabled = false; }
 }
 
-export function setCount(key, n) {
-  document.querySelectorAll(`[data-count="${key}"]`).forEach(badge => { badge.hidden = !n; badge.textContent = n || ''; });
+// stuck: something in the count waits for a person, so it's drawn in the danger colour.
+export function setCount(key, n, stuck = false) {
+  document.querySelectorAll(`[data-count="${key}"]`).forEach(badge => {
+    badge.hidden = !n;
+    badge.textContent = n || '';
+    badge.classList.toggle('stuck', stuck);
+  });
+}
+
+// ------------------------------------------------------------------ the queue, for every page
+
+export const isRunning = job => ['downloading', 'verifying', 'filing', 'scanning'].includes(job.state);
+export const needsYou = job => ['failed', 'review'].includes(job.state);
+
+// The Queue link's count, and a strip on every page but the queue's own when something there waits for a person.
+export function showNeeds(jobs, onQueue = false) {
+  const stuck = jobs.filter(needsYou);
+  setCount('queue', jobs.filter(j => isRunning(j) || j.state === 'queued').length + stuck.length, stuck.length > 0);
+  const strip = $('needs');
+  if (!stuck.length || onQueue) return strip.replaceChildren();
+  const one = stuck.length === 1, first = stuck[0];
+  const why = one ? (first.state === 'review' ? 'Downloaded. Check where each track starts.' : first.message)
+    : stuck.slice(0, 2).map(j => j.title).join(', ') + (stuck.length > 2 ? ` and ${stuck.length - 2} more` : '');
+  strip.replaceChildren(el('div', { class: `du-needs${stuck.some(j => j.state === 'failed') ? ' du-needs-danger' : ''}` }, glyph('alert', 'icon'),
+    el('div', { class: 'du-needs-text' }, el('strong', {}, one ? `${first.title} needs you` : `${stuck.length} albums need you`), el('div', { class: 'muted' }, why)),
+    el('a', { class: 'btn btn-ghost btn-sm', href: '/queue', 'data-go': 'queue' }, 'Open the queue')));
+}
+
+// Runs now and then only while someone is looking, and at once when they come back to the tab.
+export function whileVisible(work, every) {
+  setInterval(() => { if (!document.hidden) work(); }, every);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) work(); });
 }
 
 function banner(tone, title, body, action) {

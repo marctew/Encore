@@ -1,6 +1,6 @@
 // Encore's Settings page: connections, folders and the password. Saved keys never come back to the page;
 // a blank key field keeps the saved one (Design Uniformity 7.2).
-import { $, api, busy, el, refreshHealth, setCount, toast } from './shell.js';
+import { $, api, busy, el, refreshHealth, showNeeds, toast, whileVisible } from './shell.js';
 
 let rows = [], inputs = {};
 
@@ -31,7 +31,10 @@ async function save() {
   await api('/api/settings', { method: 'POST', body: JSON.stringify({
     indexers: rows.map(r => ({ name: r.name.value, url: r.url.value, key: r.key.value })),
     sab: { url: inputs.sabUrl.value, key: inputs.sabKey.value }, plex: { url: inputs.plexUrl.value },
-    folders: { music: inputs.music.value, imports: inputs.imports.value, downloads: inputs.downloads.value } }) });
+    folders: { music: inputs.music.value, imports: inputs.imports.value, downloads: inputs.downloads.value },
+    album_artist: $('albumArtist').checked,
+    nightly: { wanted: $('nightWanted').checked, releases: $('nightReleases').checked, get: document.querySelector('[name=get]:checked').value === 'get' },
+    alerts: { url: inputs.ntfyUrl.value, topic: inputs.topic.value, token: inputs.ntfyToken.value, address: inputs.address.value } }) });
   refreshHealth();
 }
 
@@ -45,12 +48,31 @@ async function load() {
   const [musicBox, music] = field('Music library', { value: current.folders.music, placeholder: '/mnt/media/Music' }, 'Albums Encore can file cleanly go here, as Artist/Album (Year).');
   const [importBox, imports] = field('Import folder', { value: current.folders.imports, placeholder: '/mnt/media/MusicImport' }, 'For albums that need you to file them: overlaps with what you own, or tags that need a look.');
   const [downloadBox, downloads] = field('Downloads', { value: current.folders.downloads, placeholder: '/mnt/media/Downloads/Encore' }, 'SABnzbd must see this same path.');
-  inputs = { sabUrl, sabKey, plexUrl, music, imports, downloads };
+  const [ntfyBox, ntfyUrl] = field('ntfy server', { value: current.alerts.url, placeholder: 'https://ntfy.example.com' });
+  const [topicBox, topic] = field('Topic', { value: current.alerts.topic, placeholder: 'encore' });
+  const [tokenBox, ntfyToken] = field('Access token', { type: 'password', placeholder: current.alerts.has_token ? 'Saved – leave blank to keep' : 'Only if the topic needs one' });
+  const [addressBox, address] = field("Encore's own address", { value: current.alerts.address, placeholder: location.origin }, 'So the alert can open Encore. Use the one that works away from home.');
+  inputs = { sabUrl, sabKey, plexUrl, music, imports, downloads, ntfyUrl, topic, ntfyToken, address };
+  $('alerts').replaceChildren(ntfyBox, topicBox, tokenBox, addressBox);
+  $('albumArtist').checked = current.album_artist;
+  $('nightWanted').checked = current.nightly.wanted;
+  $('nightReleases').checked = current.nightly.releases;
+  document.querySelector(`[name=get][value=${current.nightly.get ? 'get' : 'tell'}]`).checked = true;
+  $('nightChoice').disabled = !current.nightly.wanted;
   $('sab').replaceChildren(sabUrlBox, sabKeyBox);
   $('plex').replaceChildren(plexBox);
   $('folders').replaceChildren(musicBox, importBox, downloadBox);
   renderPassword(current.password);
 }
+
+$('nightWanted').onchange = () => { $('nightChoice').disabled = !$('nightWanted').checked; };
+
+$('testAlert').onclick = event => busy(event.currentTarget, async () => {
+  await save();
+  await load();
+  await api('/api/settings/alert', { method: 'POST' });
+  toast('Sent. It should be on your phone now.');
+});
 
 $('addIndexer').onclick = () => $('indexers').append(indexerRow({ name: '', url: 'https://', has_key: false }));
 
@@ -120,4 +142,6 @@ async function loadYoutube() {
 load().catch(error => toast(error.message, 'error'));
 loadYoutube().catch(error => toast(error.message, 'error'));
 refreshHealth();
-api('/api/queue').then(({ jobs }) => setCount('queue', jobs.filter(j => ['queued', 'downloading', 'verifying', 'filing', 'scanning'].includes(j.state)).length)).catch(() => {});
+const refreshNeeds = () => api('/api/queue').then(({ jobs }) => showNeeds(jobs)).catch(() => {});
+refreshNeeds();
+whileVisible(refreshNeeds, 15000);

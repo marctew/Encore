@@ -1,6 +1,7 @@
 """Everything Encore keeps between runs, so MusicBrainz is only asked once per artist or album.
 
-Nothing here expires by itself: a Refresh button on the page is what fetches newer data.
+Nothing here expires by itself. A Refresh button on the page fetches newer data, and nightly.py keeps the album lists of
+artists in the library fresh.
 """
 import json
 import sqlite3
@@ -37,7 +38,11 @@ CREATE INDEX IF NOT EXISTS arrivals_at ON arrivals (at);
 CREATE TABLE IF NOT EXISTS plex_links (rating TEXT PRIMARY KEY, mbid TEXT, name TEXT);
 CREATE TABLE IF NOT EXISTS youtube_drafts (album_id TEXT PRIMARY KEY, edition TEXT, links TEXT, updated REAL);
 CREATE TABLE IF NOT EXISTS youtube_videos (id TEXT PRIMARY KEY, data TEXT, saved_at REAL);
+CREATE TABLE IF NOT EXISTS passed (album_id TEXT PRIMARY KEY, at REAL);
 """
+
+# Columns added since a table was first made: an existing database gets them when Encore starts.
+ADDED = {"wanted": {"found": "TEXT DEFAULT ''", "problem": "TEXT DEFAULT ''"}, "plex_albums": {"added": "INTEGER DEFAULT 0"}}
 
 
 # Plex artists with their MusicBrainz id: Plex's own, or the one Encore found for an artist Plex hasn't matched.
@@ -54,6 +59,11 @@ class Store:
         self.local = threading.local()
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        for table, columns in ADDED.items():
+            have = {row["name"] for row in self.rows(f"PRAGMA table_info({table})")}
+            for name, kind in columns.items():
+                if name not in have:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
     @property
     def db(self):
@@ -128,7 +138,9 @@ class Store:
         self.db.execute("DELETE FROM plex_artists")
         self.db.execute("DELETE FROM plex_albums")
         self.db.executemany("INSERT INTO plex_artists VALUES (:rating, :name, :mbid, :thumb)", artists)
-        self.db.executemany("INSERT INTO plex_albums VALUES (:rating, :artist_rating, :artist, :title, :year, :thumb)", albums)
+        self.db.executemany("INSERT INTO plex_albums (rating, artist_rating, artist, title, year, thumb, added) "
+                            "VALUES (:rating, :artist_rating, :artist, :title, :year, :thumb, :added)",
+                            [{"added": 0, **album} for album in albums])
         self.db.execute("INSERT OR REPLACE INTO facts VALUES ('plex_at', ?)", (str(time.time()),))
         self.db.execute("COMMIT")
 
@@ -138,7 +150,8 @@ class Store:
 
     def plex_artists(self):
         return [dict(r) for r in self.rows(
-            f"SELECT a.rating, a.name, a.mbid, a.thumb, COUNT(b.rating) AS albums FROM {ARTISTS} a "
+            f"SELECT a.rating, a.name, a.mbid, a.thumb, COUNT(b.rating) AS albums, COALESCE(MAX(b.added), 0) AS latest "
+            f"FROM {ARTISTS} a "
             "LEFT JOIN plex_albums b ON b.artist_rating = a.rating GROUP BY a.rating ORDER BY a.name COLLATE NOCASE")]
 
     def plex_albums(self):
@@ -159,10 +172,27 @@ class Store:
                         (album["id"], album.get("artist_id") or "", json.dumps(album), time.time()))
 
     def unwant(self, album_id):
+        """Takes it off, and gives back the row, so Undo can put it back as it was."""
+        row = self.one("SELECT * FROM wanted WHERE album_id = ?", album_id)
         self.db.execute("DELETE FROM wanted WHERE album_id = ?", (album_id,))
+        return dict(row) if row else None
+
+    def rewant(self, row):
+        self.db.execute("INSERT OR IGNORE INTO wanted (album_id, artist_id, data, added, searched_at, found, problem) "
+                        "VALUES (:album_id, :artist_id, :data, :added, :searched_at, :found, :problem)", row)
+
+    def looked(self, album_id, found=None, problem=""):
+        """What a look for a wanted album came to. When the indexers couldn't be asked, what was found before stays."""
+        if problem:
+            self.db.execute("UPDATE wanted SET problem = ? WHERE album_id = ?", (problem, album_id))
+        else:
+            self.db.execute("UPDATE wanted SET searched_at = ?, found = ?, problem = '' WHERE album_id = ?",
+                            (time.time(), json.dumps(found) if found else "", album_id))
 
     def wanted(self):
-        return [{**json.loads(r["data"]), "added": r["added"], "searched_at": r["searched_at"]}
+        """found: the best release seen at the last look, with what match.py made of it, or None."""
+        return [{**json.loads(r["data"]), "added": r["added"], "searched_at": r["searched_at"], "problem": r["problem"] or "",
+                 "found": json.loads(r["found"]) if r["found"] else None}
                 for r in self.rows("SELECT * FROM wanted ORDER BY added DESC")]
 
     def wanted_ids(self):
@@ -193,3 +223,52 @@ class Store:
         """Remembers the MusicBrainz artist for one Plex hasn't matched. Tied to the name too, so it
         lapses if Plex ever reuses the rating key for someone else."""
         self.db.execute("INSERT OR REPLACE INTO plex_links (rating, mbid, name) VALUES (?, ?, ?)", (rating, mbid, name))
+
+    # ------------------------------------------------------------ new releases, and what the library lacks
+
+    def stale_artists(self, before, limit):
+        """Artists in the library whose album list was last read before then, or never: longest ago first."""
+        return [dict(r) for r in self.rows(
+            f"SELECT p.mbid AS id, p.name, COALESCE(MAX(a.albums_at), 0) AS albums_at FROM {ARTISTS} p "
+            "LEFT JOIN artists a ON a.id = p.mbid WHERE p.mbid != '' GROUP BY p.mbid HAVING COALESCE(MAX(a.albums_at), 0) < ? "
+            "ORDER BY 3, p.name LIMIT ?", before, limit)]
+
+    def lists_read(self):
+        """(artists in the library with an album list, artists in the library)."""
+        row = self.one(f"SELECT COUNT(DISTINCT CASE WHEN a.albums_at > 0 THEN p.mbid END) AS seen, COUNT(DISTINCT p.mbid) AS n "
+                       f"FROM {ARTISTS} p LEFT JOIN artists a ON a.id = p.mbid WHERE p.mbid != ''")
+        return row["seen"], row["n"]
+
+    def releases(self, since, until):
+        """Studio albums and EPs by artists in the library, out between two dates, newest first. Not what's been
+        waved away. MusicBrainz sometimes knows only the month; a bare year is too vague to call new."""
+        return [json.loads(r["data"]) for r in self.rows(
+            "SELECT data FROM albums WHERE json_extract(data, '$.date') BETWEEN ? AND ? AND length(json_extract(data, '$.date')) >= 7 "
+            "AND json_extract(data, '$.kind') IN ('Album', 'EP') AND id NOT IN (SELECT album_id FROM passed) "
+            f"AND artist_id IN (SELECT mbid FROM {ARTISTS} WHERE mbid != '') "
+            "ORDER BY json_extract(data, '$.date') DESC", since, until)]
+
+    def wave_away(self, album_id):
+        self.db.execute("INSERT OR REPLACE INTO passed VALUES (?, ?)", (album_id, time.time()))
+
+    def bring_back(self, album_id):
+        self.db.execute("DELETE FROM passed WHERE album_id = ?", (album_id,))
+
+    def studio_albums(self):
+        """(artist id, artist, title, date) for every studio album by an artist in the library."""
+        return [tuple(r) for r in self.rows(
+            "SELECT artist_id, json_extract(data, '$.artist'), json_extract(data, '$.title'), "
+            "COALESCE(json_extract(data, '$.date'), json_extract(data, '$.year'), '') FROM albums "
+            f"WHERE json_extract(data, '$.kind') = 'Album' AND artist_id IN (SELECT mbid FROM {ARTISTS} WHERE mbid != '')")]
+
+    def lists_changed(self):
+        """Changes whenever the album lists or Plex's do, so counts made from them can be kept."""
+        return self.one("SELECT (SELECT COALESCE(MAX(albums_at), 0) FROM artists) AS lists, "
+                        "(SELECT value FROM facts WHERE name = 'plex_at') AS plex")[:]
+
+    def fact(self, name):
+        row = self.one("SELECT value FROM facts WHERE name = ?", name)
+        return row["value"] if row else None
+
+    def set_fact(self, name, value):
+        self.db.execute("INSERT OR REPLACE INTO facts VALUES (?, ?)", (name, value))

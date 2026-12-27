@@ -1,8 +1,12 @@
 """Checks the password, Pocket ID sign-in and queue order on a throwaway copy of the app. Touches nothing real."""
+import base64
+import hashlib
+import html
 import os
 import re
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -25,6 +29,10 @@ def expect(name, ok, detail=""):
 def post(client, path, body=None, headers=HEAD):
     response = client.post(path, json=body or {}, headers=headers)
     return response.status_code, response.get_json(silent=True)
+
+
+def clear_lockout(app):
+    app.extensions["encore"].lockout.clear()
 
 
 def main():
@@ -111,9 +119,31 @@ def main():
         post(client, "/api/login", {"password": "guess"})
     status, body = post(client, "/api/login", {"password": "another pass"})
     expect("locked after five wrong tries", status == 429, body)
-    auth.fails.clear()
+    clear_lockout(app)
     status, _ = post(client, "/api/login", {"password": "another pass"})
     expect("back in after the wait", status == 200)
+
+    # Twenty guesses at once: each password takes a while to check, so a count kept only after a wrong one
+    # would let them all through before the first is counted.
+    post(client, "/api/login", {"password": "another pass"})
+    checked, real = [], auth.check
+    auth.check = lambda password: (checked.append(1), time.sleep(0.2), real(password))[2]
+    for path, field, headers in (("/api/login", "password", HEAD), ("/api/password", "current", HEAD)):
+        checked.clear()
+        clear_lockout(app)
+        cookie = client.get_cookie(server.COOKIE).value
+
+        def guess(number):
+            each = app.test_client()
+            each.set_cookie(server.COOKIE, cookie)
+            post(each, path, {field: f"guess {number}", "new": "taken over 123"}, headers)
+
+        tries = [threading.Thread(target=guess, args=(n,)) for n in range(20)]
+        [t.start() for t in tries]
+        [t.join() for t in tries]
+        expect(f"twenty guesses at once on {path}: only five are checked", len(checked) <= 5, len(checked))
+    auth.check = real
+    clear_lockout(app)
 
     queue = app.extensions["encore"].queue
     make = lambda name, state: {"id": name, "state": state, "title": name, "added": 1}
@@ -138,12 +168,12 @@ def main():
     expect("cookie is HTTPS-only through the tunnel", "Secure" in response.headers["Set-Cookie"])
     expect("page can't be framed", response.headers["X-Frame-Options"] == "DENY")
     server.TRUSTED_PROXY = ""
-    auth.fails.clear()
+    clear_lockout(app)
     for _ in range(5):
         post(client, "/api/login", {"password": "guess"}, {**HEAD, "CF-Connecting-IP": "203.0.113.12"})
     status, _ = post(client, "/api/login", {"password": "another pass"}, {**HEAD, "CF-Connecting-IP": "203.0.113.13"})
     expect("header ignored without a trusted proxy", status == 429)
-    auth.fails.clear()
+    clear_lockout(app)
     post(client, "/api/login", {"password": "another pass"})
 
     status, _ = post(client, "/api/password", {"current": "wrong", "new": ""})
@@ -166,7 +196,7 @@ def main():
     server.TRUSTED_PROXY = "10.0.0.2"
     post(client, "/api/password", {"new": "correct horse"})
     client.delete_cookie(server.COOKIE)
-    auth.fails.clear()
+    clear_lockout(app)
     for n in range(6):
         status = client.post("/api/login", json={"password": "guess"}, environ_base={"REMOTE_ADDR": "10.0.0.50"},
                              headers={**HEAD, "X-Forwarded-For": "10.0.0.2", "CF-Connecting-IP": f"203.0.113.{20 + n}"}).status_code
@@ -175,7 +205,7 @@ def main():
                          headers={**HEAD, "CF-Connecting-IP": "203.0.113.40"}).status_code
     expect("a tunnel visitor isn't locked by someone else", status == 401, status)
     server.TRUSTED_PROXY = ""
-    auth.fails.clear()
+    clear_lockout(app)
     post(client, "/api/login", {"password": "correct horse"})
     post(client, "/api/password", {"current": "correct horse", "new": ""})
     client.delete_cookie(server.COOKIE)
@@ -319,12 +349,19 @@ def check_sso(app):
     callback = lan.get("/auth/callback?code=c&state=s")
     expect("no password: a Pocket ID answer signs no one in", server.COOKIE not in cookies_set(callback), callback.headers.get("Location"))
 
+    for path in ("/", "/settings", "/about"):
+        response = lan.get(path)
+        policy, page = response.headers["Content-Security-Policy"], response.get_data(as_text=True)
+        inline = re.findall(r"<script(?![^>]*\ssrc=)[^>]*>(.*?)</script>", page, re.S) + [html.unescape(h) for h in re.findall(r'\son[a-z]+="([^"]*)"', page)]
+        left_out = [code[:80] for code in inline if base64.b64encode(hashlib.sha256(code.encode()).digest()).decode() not in policy]
+        expect(f"{path}: the policy lets every inline script and handler on the page run", inline and not left_out, left_out)
+
     # A password, and SSO off: the login page as before
     app.config.update({k: "" for k in SSO_SETTINGS})
     lan.post("/api/password", json={"new": "correct horse"})
     lan.post("/logout")
     page = lan.get("/login").get_data(as_text=True)
-    expect("SSO off: no button", "Pocket ID" not in page and 'class="btn btn-primary signin-button"' in page)
+    expect("SSO off: no button", "Pocket ID" not in page and 'class="btn btn-primary" id="submit"' in page)
     response = lan.post("/auth/sso", {"next": "/"}, csrf=lan.token("/login"))
     expect("SSO off: /auth/sso refuses", response.status_code == 302 and not response.headers["Location"].startswith(ISSUER),
            response.headers.get("Location"))
@@ -336,9 +373,11 @@ def check_sso(app):
     app.config.update(SSO_SETTINGS)
     page = lan.get("/login").get_data(as_text=True)
     expect("SSO on: the button shows", "Sign in with Pocket ID" in page and 'action="/auth/sso"' in page)
-    expect("SSO on: Sign in is btn-ghost", 'class="btn btn-ghost signin-button"' in page)
+    expect("SSO on: Sign in is btn-ghost", 'class="btn btn-ghost" id="submit"' in page)
     expect("SSO on: button above the password form", page.index("Sign in with Pocket ID") < page.index('id="login"'))
-    expect("Encore sends no CSP, so form-action needs nothing", "Content-Security-Policy" not in lan.get("/login").headers)
+    policy = lan.get("/login").headers.get("Content-Security-Policy", "")
+    expect("the policy lets the form reach Pocket ID, and allows no other inline script",
+           re.search(r"form-action 'self' https?://", policy) and "script-src 'self' 'sha256-" in policy and "'unsafe-inline'" not in policy.split("style-src")[0], policy)
     expect("/auth/sso/link needs a session", lan.post("/auth/sso/link", {"next": "/settings#sso"}, csrf=lan.token("/login")).status_code == 302
            and auth.sso_subs == [])
 
@@ -371,7 +410,8 @@ def check_sso(app):
     expect("Sign out ends Encore's session", not lan.signed_in())
 
     # Sign in with Pocket ID, on the LAN
-    fails = dict(auth.fails)
+    lockout = app.extensions["encore"].lockout
+    fails = dict(lockout._failed)
     before = lan.token("/login")
     response = lan.post("/auth/sso", {"next": "/queue"}, csrf=before)
     expect("the button goes to Pocket ID", response.status_code == 302 and response.headers["Location"].startswith(ISSUER))
@@ -422,7 +462,7 @@ def check_sso(app):
         way.post("/auth/sso", {"next": "/"}, csrf=way.token("/login"))
         response = way.get(f"/auth/callback?{query}")
         expect(f"{name}: no session", server.COOKIE not in cookies_set(response) and not way.signed_in(), response.headers.get("Location"))
-        expect(f"{name}: the lockout count unchanged", auth.fails == fails, auth.fails)
+        expect(f"{name}: the lockout count unchanged", lockout._failed == fails, lockout._failed)
         if sub == "sub-stranger":
             page = way.get("/login").get_data(as_text=True)
             expect("an unlinked sub: the login page says so", "isn&#39;t linked to anyone in Encore yet" in page)

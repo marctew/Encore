@@ -137,7 +137,8 @@ class Plex:
         artists = [{"rating": a["ratingKey"], "name": a.get("title") or "", "mbid": mbid(a), "thumb": a.get("thumb") or ""}
                    for a in data[8]]
         albums = [{"rating": a["ratingKey"], "artist_rating": a.get("parentRatingKey"), "artist": a.get("parentTitle") or "",
-                   "title": a.get("title") or "", "year": a.get("year"), "thumb": a.get("thumb") or ""} for a in data[9]]
+                   "title": a.get("title") or "", "year": a.get("year"), "thumb": a.get("thumb") or "",
+                   "added": a.get("addedAt") or 0} for a in data[9]]
         return artists, albums
 
     def video_shown(self, rating, name):

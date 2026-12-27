@@ -3,7 +3,9 @@
 create_app() builds a fresh app with its own services (the tests make several); start_workers()
 starts the queue and the background jobs, once, in the process that serves requests.
 """
-import hmac
+import base64
+import hashlib
+import json
 import logging
 import os
 import re
@@ -12,9 +14,10 @@ import shutil
 import threading
 import time
 from collections import Counter, deque
+from html import unescape
 from types import SimpleNamespace
 
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from flask import (Blueprint, Flask, Response, after_this_request, current_app, jsonify, redirect, render_template,
                    request, send_file, session, url_for)
@@ -23,7 +26,7 @@ from markupsafe import Markup
 from werkzeug.http import HTTP_STATUS_CODES
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import __version__, du_auth, engine, filing, match, split
+from . import __version__, du_auth, du_web, engine, filing, match, nightly, split
 from .auth import MIN_LENGTH, SESSION_DAYS, Auth
 from .config import DATA, PHOTOS, TRUSTED_PROXY
 from .engine import ACTIVE, Library, Owned, Queue, album_key, folders_ready, public, use_folders
@@ -439,11 +442,26 @@ def add_youtube_video():
 
 # ---------------------------------------------------------------- library and wanted
 
+def missing_counts(s):
+    """{artist id: studio albums out that aren't in the library}, for artists whose album list has been read. Counted
+    again only when a list or what Plex holds has changed, since it's a look at every album."""
+    version = (s.store.lists_changed(), nightly.day())
+    if s.missing[0] != version:
+        counts, today = {}, version[1]
+        for artist_id, artist, title, date in s.store.studio_albums():
+            out = bool(date) and date <= today
+            counts[artist_id] = counts.get(artist_id, 0) + (out and not s.owned.find({"artist_id": artist_id, "artist": artist, "title": title}))
+        s.missing = (version, counts)
+    return s.missing[1]
+
+
 @bp.get("/api/library")
 def library_page():
-    store = svc().store
-    artists = [{"id": a["mbid"], "name": a["name"], "albums": a["albums"], "rating": a["rating"]} for a in store.plex_artists()]
-    return jsonify(artists=artists, albums=len(store.plex_albums()), saved_at=store.plex_at())
+    s = svc()
+    missing = missing_counts(s)
+    artists = [{"id": a["mbid"], "name": a["name"], "albums": a["albums"], "rating": a["rating"], "added": a["latest"],
+                "missing": missing.get(a["mbid"])} for a in s.store.plex_artists()]
+    return jsonify(artists=artists, albums=len(s.store.plex_albums()), saved_at=s.store.plex_at())
 
 
 @bp.post("/api/library/sync")
@@ -456,9 +474,84 @@ def library_sync():
     return library_page()
 
 
+def wanted_card(album):
+    """For the page: what was found, without the indexer's own id for it."""
+    found = album["found"]
+    return {**album, "found": {k: v for k, v in found.items() if k != "guid"} if found else None}
+
+
 @bp.get("/api/wanted")
 def wanted_list():
-    return jsonify(albums=svc().store.wanted())
+    s = svc()
+    return jsonify(albums=[wanted_card(a) for a in s.store.wanted()], look=s.looker.state,
+                   looked_at=float(s.store.fact("looked_at") or 0), nightly=s.settings.data["nightly"])
+
+
+@bp.post("/api/wanted/look")
+def look_now():
+    s = svc()
+    if not s.indexers.active():
+        raise Refusal(409, "Add your indexer API keys in Settings first")
+    if not s.store.wanted_ids():
+        raise Refusal(409, "Nothing is on Wanted")
+    if s.settings.data["nightly"]["get"]:
+        ready_to_queue(s)
+    app = current_app._get_current_object()
+    app.encore_base_url = request.host_url
+    if not s.looker.start(app):
+        raise Refusal(409, "Encore is already looking")
+    return jsonify(ok=True)
+
+
+@bp.post("/api/wanted/<album>/get")
+def get_wanted(album):
+    """Queues what the last look found."""
+    s = svc()
+    found = next((a["found"] for a in s.store.wanted() if a["id"] == album), None)
+    if not found:
+        raise Refusal(409, "Nothing has been found for that yet")
+    s.queue.offers.setdefault(found["key"], found)
+    return jsonify(public(queue_release(s, checked_id(album), found["key"])))
+
+
+@bp.post("/api/wanted/<album>/restore")
+def restore_wanted(album):
+    row = svc().taken_off.pop(album, None)
+    if not row:
+        raise Refusal(409, "Encore has restarted since. Add it again from the album")
+    svc().store.rewant(row)
+    return jsonify(ok=True)
+
+
+@bp.get("/api/releases")
+def releases():
+    s = svc()
+    albums = nightly.new_releases(s)
+    mark_owned(albums)
+    read, artists = s.store.lists_read()
+    return jsonify(albums=[a for a in albums if not a["owned"] or a["owned"]["match"] != "exact"], read=read, artists=artists,
+                   today=nightly.day(), nightly=s.settings.data["nightly"]["releases"])
+
+
+@bp.route("/api/releases/<album>/pass", methods=["POST", "DELETE"])
+def wave_release_away(album):
+    checked_id(album)
+    svc().store.wave_away(album) if request.method == "POST" else svc().store.bring_back(album)
+    return jsonify(ok=True)
+
+
+@bp.get("/api/arrivals")
+def arrivals():
+    """The last dozen albums filed, for Find's opening screen. Plex's link once it's there; none for the import folder."""
+    s, rows = svc(), []
+    for row in s.store.rows("SELECT at, data FROM arrivals ORDER BY at DESC LIMIT 12"):
+        job = json.loads(row["data"])
+        video, library = job.get("kind") == "video", job.get("where") == "library"
+        held = s.store.plex_artist(job.get("artist_id") or "") if video else s.owned.find({**job, "id": job["album_id"]})
+        rows.append({"title": job["title"], "artist": job["artist"], "cover": job.get("cover") or "", "at": row["at"], "video": video,
+                     "quality": job.get("quality") or "", "library": library, "album_id": job["album_id"] if ALBUM_ID.match(job["album_id"]) else "",
+                     "plex_url": s.plex.web_url(held["rating"]) if held and library else ""})
+    return jsonify(arrivals=rows)
 
 
 @bp.post("/api/wanted")
@@ -481,7 +574,9 @@ def api_wanted_item(album):
 
 @bp.delete("/api/wanted/<album>")
 def remove_wanted(album):
-    svc().store.unwant(album)
+    row = svc().store.unwant(album)
+    if row:
+        svc().taken_off[album] = row             # for Undo
     return jsonify(ok=True)
 
 
@@ -517,11 +612,8 @@ def get_settings():
 
 
 def visitor():
-    """Behind a tunnel everyone arrives from the proxy, so wrong-password locks use the address
-    it reports. Only the configured proxy is believed, because anyone can send that header."""
-    if TRUSTED_PROXY and request.remote_addr == TRUSTED_PROXY:
-        return request.headers.get("CF-Connecting-IP") or request.remote_addr
-    return request.remote_addr
+    """The address wrong passwords count against: behind the tunnel, the one Cloudflare reports."""
+    return du_web.client_addr(TRUSTED_PROXY)
 
 
 def over_https():
@@ -533,20 +625,7 @@ def remember(response):
                         samesite="Lax", secure=over_https())
 
 
-def safe_next(value):
-    """Where to go after signing in: a path on this site only, never another site (//evil, /\\evil). Browsers
-    strip tabs and newlines, so "/<tab>/evil" would become "//evil": any control character or backslash is
-    refused outright (APP-STANDARD 14)."""
-    value = str(value or "")
-    if not value or any(ord(c) < 32 or ord(c) == 127 or c == "\\" for c in value):
-        return "/"
-    try:
-        parts = urlsplit(value)
-    except ValueError:
-        return "/"
-    if parts.scheme or parts.netloc or not value.startswith("/") or value.startswith("//"):
-        return "/"
-    return value
+safe_next = du_web.safe_next
 
 
 @bp.get("/login")
@@ -572,14 +651,13 @@ def sign_in(person=OWNER):
 
 @bp.post("/api/login")
 def log_in():
-    auth = svc().auth
-    address = visitor()
-    if auth.locked(address):
-        return jsonify(error="Too many tries. Wait a minute and try again."), 429
-    if not auth.check(str(body().get("password", ""))):
-        auth.failed(address)
+    s = svc()
+    with s.lockout.attempt(visitor()) as attempt:
+        if attempt.wait:
+            return jsonify(error=du_web.too_many(attempt.wait)), 429
+        attempt.right = s.auth.check(str(body().get("password", "")))
+    if not attempt.right:
         return jsonify(error="That isn't the password."), 401
-    auth.passed(address)
     sign_in()
     return jsonify(ok=True)
 
@@ -604,18 +682,17 @@ def log_out():
 @bp.post("/api/password")
 def set_password():
     """Blank new turns the password off. Changing it needs the current one, even when signed in."""
-    auth = svc().auth
-    address = visitor()
-    if auth.locked(address):
-        return jsonify(error="Too many tries. Wait a minute and try again."), 429
-    data = body()
-    new = str(data.get("new", ""))
-    if auth.enabled and not auth.check(str(data.get("current", ""))):
-        auth.failed(address)
-        return jsonify(error="That isn't the current password."), 403
+    s, data = svc(), body()
+    auth, new = s.auth, str(data.get("new", ""))
+    if auth.enabled:
+        with s.lockout.attempt(visitor()) as attempt:
+            if attempt.wait:
+                return jsonify(error=du_web.too_many(attempt.wait)), 429
+            attempt.right = auth.check(str(data.get("current", "")))
+        if not attempt.right:
+            return jsonify(error="That isn't the current password."), 403
     if new and len(new) < MIN_LENGTH:
         return jsonify(error=f"Use at least {MIN_LENGTH} characters."), 400
-    auth.passed(address)
     if new:
         auth.set(new)
     else:
@@ -664,6 +741,14 @@ def test_settings():
     return jsonify(results=results)
 
 
+@bp.post("/api/settings/alert")
+def test_alert():
+    problem = nightly.tell(svc(), "Encore can reach you", "This is what a night with something found looks like.")
+    if problem:
+        raise Refusal(409, problem)
+    return jsonify(ok=True)
+
+
 # ---------------------------------------------------------------- the queue
 
 @bp.get("/api/queue")
@@ -673,24 +758,30 @@ def list_queue():
         return jsonify(jobs=[public(j) for j in queue.jobs])
 
 
-@bp.post("/api/queue")
-def add_job():
-    data, s = body(), svc()
-    album_id, key = str(data.get("album_id", "")), str(data.get("release", ""))
-    checked_id(album_id)
+def ready_to_queue(s):
+    if not s.sab.ready:
+        raise Refusal(409, "Add your SABnzbd details in Settings first")
+    if not folders_ready():
+        raise Refusal(409, "Set your folders in Settings first")
+
+
+def queue_release(s, album_id, key):
     with s.queue.lock:
         if any(j["album_id"] == album_id and j["state"] in ACTIVE for j in s.queue.jobs):
             raise Refusal(409, "Already queued")
     offer = s.queue.offers.get(key)
     if not offer:
         raise Refusal(409, "That result has expired. Open the album again.")
-    if not s.sab.ready:
-        raise Refusal(409, "Add your SABnzbd details in Settings first")
-    if not folders_ready():
-        raise Refusal(409, "Set your folders in Settings first")
+    ready_to_queue(s)
     album = s.brainz.album(album_id)
     chose_other = "Not FLAC" in match.score(album, offer)["notes"]
-    return jsonify(public(s.queue.add(album, offer, bool(data.get("fix_artist")), chose_other)))
+    return s.queue.add(album, offer, s.settings.data["album_artist"], chose_other)
+
+
+@bp.post("/api/queue")
+def add_job():
+    data = body()
+    return jsonify(public(queue_release(svc(), checked_id(str(data.get("album_id", ""))), str(data.get("release", "")))))
 
 
 # ---------------------------------------------------------------- YouTube albums
@@ -1425,10 +1516,31 @@ def guard():
     return None
 
 
+# The shared partials' own inline code. The updater ships them, so they can't carry a nonce: their hashes go in the policy.
+INLINE_PARTIALS = ("partials/theme_head.html", "partials/theme_switch.html")
+SCRIPT_SOURCES = ("display/base.html",)
+HANDLER_SOURCES = ("partials/api_tokens_card.html", "partials/webhooks_card.html")
+
+
+def script_sources(app):
+    """What script-src allows besides Encore's own files: the hash of each inline script and handler, and nothing else."""
+    digest = lambda text: "'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'"   # noqa: E731
+    scripts, handlers = set(), set()
+    with app.test_request_context():
+        pages = [app.jinja_env.get_template(name).render() for name in INLINE_PARTIALS]
+        pages += [app.jinja_loader.get_source(app.jinja_env, name)[0] for name in (*SCRIPT_SOURCES, *HANDLER_SOURCES)]
+    for html in pages:
+        scripts.update(digest(found) for found in re.findall(r"<script>(.*?)</script>", html, re.S))
+        handlers.update(digest(unescape(found)) for found in re.findall(r'\son[a-z]+="([^"]*)"', html) if "{{" not in found)
+    return " ".join([*sorted(scripts), "'unsafe-hashes'", *sorted(handlers)])
+
+
+# Album covers come straight from the Cover Art Archive, which passes them on to archive.org's own servers, and
+# video thumbnails from YouTube's.
+PICTURES = "https://coverartarchive.org https://archive.org https://*.archive.org https://i.ytimg.com"
+
+
 def harden(response):
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("Referrer-Policy", "same-origin")
     # Design Uniformity APP-STANDARD 12: static files are kept but revalidated (Flask answers 304 from the
     # ETag), so a deploy's CSS and JS show at once; pages are never kept. Anything else that sets its own
     # caching (photos and cover art, the display pages, the event stream) keeps it.
@@ -1465,7 +1577,8 @@ def create_app():
     s = SimpleNamespace(web=web, settings=settings, store=store, plex=plex, auth=Auth(DATA / "auth.json"),
                         owned=Owned(), filling=deque(), fill=threading.Event(), deezer=Deezer(web),
                         brainz=MusicBrainz(web, store), indexers=Indexers(settings, web), youtube=YouTube(store),
-                        sab=Sabnzbd(settings, web), library=Library(), started=False)
+                        sab=Sabnzbd(settings, web), library=Library(), started=False, looker=nightly.Looker(), taken_off={}, missing=(None, {}),
+                        lockout=du_web.Lockout(on_lock=lambda who: log.warning("Sign-in locked for 15 minutes: too many wrong passwords from %s", who)))
 
     def filed():
         try:
@@ -1491,6 +1604,7 @@ def create_app():
                      safe_next=safe_next)
     app.before_request(guard)
     app.after_request(harden)
+    du_web.security_headers(app, "ENCORE", extra={"img-src": PICTURES, "script-src": script_sources(app)})
 
     @app.errorhandler(Refusal)
     def refused(error):

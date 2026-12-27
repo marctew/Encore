@@ -34,12 +34,18 @@ PAGE_PAUSES = (2, 3, 5, 8, 12, 15, 15)
 PAGE_BUDGET = 70
 BACKGROUND_PAUSES = (5,)
 DEFAULTS = {"indexers": [], "sab": {"url": "", "key": ""}, "plex": {"url": ""},
-            "folders": {"music": "", "imports": "", "downloads": ""}}
+            "folders": {"music": "", "imports": "", "downloads": ""}, "album_artist": True,
+            "nightly": {"wanted": True, "releases": True, "get": False},
+            "alerts": {"url": "", "topic": "", "token": "", "address": ""}}
 ADDRESS = re.compile(r"^https?://[^\s/]+")
 
 
 class SourceError(Exception):
     """Text is safe to show on the page."""
+
+
+class NotKnown(SourceError):
+    """MusicBrainz answered, and doesn't have it (yet)."""
 
 
 class Settings:
@@ -58,20 +64,22 @@ class Settings:
         return {"indexers": [{"name": i["name"], "url": i["url"], "has_key": bool(i["key"])}
                              for i in self.data["indexers"]],
                 "sab": {"url": self.data["sab"]["url"], "has_key": bool(self.data["sab"]["key"])},
-                "plex": self.data["plex"], "folders": self.data["folders"]}
+                "plex": self.data["plex"], "folders": self.data["folders"], "album_artist": self.data["album_artist"],
+                "nightly": self.data["nightly"],
+                "alerts": {**{k: v for k, v in self.data["alerts"].items() if k != "token"}, "has_token": bool(self.data["alerts"]["token"])}}
 
     def update(self, body):
-        """A blank key keeps the saved one, so the page never needs to hold a key."""
+        """A blank key keeps the saved one, so the page never needs to hold a key. What isn't sent stays as it is."""
         old = {i["name"]: i["key"] for i in self.data["indexers"]}
         indexers = []
-        for item in body.get("indexers") or []:
+        for item in (body.get("indexers") or []) if "indexers" in body else self.data["indexers"]:
             name, url = str(item.get("name", "")).strip(), str(item.get("url", "")).strip().rstrip("/")
             if not name:
                 continue
             if not ADDRESS.match(url):
                 raise SourceError(f"{name} needs a web address")
             indexers.append({"name": name, "url": url, "key": str(item.get("key") or "").strip() or old.get(name, "")})
-        sab = body.get("sab") or {}
+        sab = body.get("sab") or {"url": self.data["sab"]["url"]}
         url = str(sab.get("url", "")).strip().rstrip("/")
         if url and not ADDRESS.match(url):
             raise SourceError("SABnzbd needs a web address")
@@ -83,7 +91,22 @@ class Settings:
         for name, value in folders.items():
             if value and not value.startswith("/"):
                 raise SourceError(f"The {name} folder needs a full path, starting with /")
-        self.data = {"indexers": indexers, "plex": {"url": plex}, "folders": folders,
+        nightly = {**self.data["nightly"], **{k: bool(v) for k, v in (body.get("nightly") or {}).items() if k in DEFAULTS["nightly"]}}
+        alerts = dict(self.data["alerts"])
+        for name, value in (body.get("alerts") or {}).items():
+            value = str(value or "").strip()
+            if name in ("url", "address"):
+                value = value.rstrip("/")
+                if value and not ADDRESS.match(value):
+                    raise SourceError("ntfy needs a web address" if name == "url" else "Encore's own address should start with http:// or https://")
+            if name in alerts and (value or name != "token"):
+                alerts[name] = value
+        if not re.fullmatch(r"[-_A-Za-z0-9]{0,64}", alerts["topic"]):
+            raise SourceError("An ntfy topic is letters, digits, - and _ only")
+        if alerts["url"] != self.data["alerts"]["url"] and not (body.get("alerts") or {}).get("token"):
+            alerts["token"] = ""                    # a saved token never follows to another server
+        self.data = {"indexers": indexers, "plex": {"url": plex}, "folders": folders, "nightly": nightly, "alerts": alerts,
+                     "album_artist": bool(body.get("album_artist", self.data["album_artist"])),
                      "sab": {"url": url, "key": str(sab.get("key") or "").strip() or self.data["sab"]["key"]}}
         self.save()
 
@@ -154,7 +177,7 @@ class MusicBrainz:
                     try:
                         response = self.web.get(MB + path, params=params, timeout=min(TIMEOUT, left))
                         if response.status_code == 404:
-                            raise SourceError("MusicBrainz doesn't know that")
+                            raise NotKnown("MusicBrainz doesn't know that")
                         if response.status_code in BUSY:
                             log.info("MusicBrainz said %s", response.status_code)
                         else:
@@ -178,7 +201,7 @@ class MusicBrainz:
         extras = group.get("secondary-types") or []
         lead = ((group.get("artist-credit") or [{}])[0].get("artist") or {}).get("id") or ""
         return {"id": group["id"], "title": " ".join((group.get("title") or "Unknown album").split()),
-                "artist": credit(group.get("artist-credit")) or "Unknown artist", "artist_id": lead, "year": date[:4],
+                "artist": credit(group.get("artist-credit")) or "Unknown artist", "artist_id": lead, "year": date[:4], "date": date,
                 "kind": " ".join([*extras, group.get("primary-type") or "Album"]), "cover": cover(group["id"])}
 
     def search(self, text):
@@ -200,13 +223,13 @@ class MusicBrainz:
         data = self.get("artist", query=f'artist:"{lucene(text)}"', limit=30)
         return [self.artist_info(a) for a in data.get("artists") or []]
 
-    def artist(self, artist_id):
-        return self.artist_info(self.get(f"artist/{artist_id}", inc="tags"))
+    def artist(self, artist_id, background=False):
+        return self.artist_info(self.get(f"artist/{artist_id}", background=background, inc="tags"))
 
-    def artist_albums(self, artist_id):
+    def artist_albums(self, artist_id, background=False):
         groups = []
         while True:
-            data = self.get("release-group", artist=artist_id, type="album|ep", limit=100, offset=len(groups),
+            data = self.get("release-group", background=background, artist=artist_id, type="album|ep", limit=100, offset=len(groups),
                             inc="artist-credits", **{"release-group-status": "website-default"})
             found = data.get("release-groups") or []
             groups += found
@@ -248,7 +271,7 @@ class MusicBrainz:
         editions = [e for e in map(self.edition, releases) if e["tracks"]]
         official = [e for e in editions if e["status"] == "Official"] or editions
         if not official:
-            raise SourceError("MusicBrainz has no track list for this album")
+            raise NotKnown("MusicBrainz has no track list for this album yet")
         sizes = [len(e["tracks"]) for e in official]
         usual = max(set(sizes), key=lambda size: (sizes.count(size), -size))
         main = min((e for e in official if len(e["tracks"]) == usual), key=lambda e: e["date"] or "9999")

@@ -1,10 +1,11 @@
 // Encore's main page: Find, Library, Wanted, artist pages and the queue, as views of one page.
 // Each view has its own address (/, /library, /wanted, /queue, /artist/<id>), so Back and reloads work.
-import { $, api, busy, el, glyph, plural, refreshHealth, setCount, store, stored, toast } from './shell.js';
+import { $, api, busy, el, glyph, isRunning, needsYou, plural, refreshHealth, setCount, showNeeds, store, stored, toast, whileVisible } from './shell.js';
 
 let albums = [], jobs = [], searched = false, confirming = null;
 let mode = 'albums', detail = null, view = 'find', cameFrom = 'find';
 let dragging = false, videos = null, single = null, singleNode = null, page = null, studioOnly = true, wantAll = false, shelf = null, wanted = [];
+let look = null, wantedTab = 'wanted', wantedShow = 'all', releases = null, arrivals = [], shelfOrder = 'az', hideOwned = stored('encore-hide-owned') === '1';
 
 const VIEWS = {
   find: ['Find', 'Search your library, then everywhere else'],
@@ -30,13 +31,14 @@ const emptyState = (title, body, name = 'music') => el('div', { class: 'card emp
   el('div', { class: 'empty-icon' }, glyph(name, 'icon')), el('h3', { class: 'h2' }, title), body ? el('p', {}, body) : null);
 const note = (text, tone = '') => el('div', { class: `card-dashed note-card ${tone}` }, text);
 
-$('fix').checked = stored('encore-fix') !== '0';
-$('fix').onchange = () => store('encore-fix', $('fix').checked ? '1' : '0');
-$('hideOwned').checked = stored('encore-hide-owned') === '1';
-$('hideOwned').onchange = () => {
-  store('encore-hide-owned', $('hideOwned').checked ? '1' : '0');
+// Hide albums I have: one choice, ticked on Find and on artist pages alike.
+function setHideOwned(on) {
+  hideOwned = $('hideOwned').checked = on;
+  store('encore-hide-owned', on ? '1' : '0');
   renderAll();
-};
+}
+$('hideOwned').checked = hideOwned;
+$('hideOwned').onchange = () => setHideOwned($('hideOwned').checked);
 
 // Square covers and round portraits sit on a placeholder; the image fades in, and if it fails the placeholder stays (7.12).
 // Pictures already shown once skip the fade-in, so redrawing a list doesn't make them blink.
@@ -1077,7 +1079,7 @@ $('detail').onclick = event => { if (event.target === $('detail')) $('detail').c
 function renderResults() {
   const box = $('results');
   if (!searched) return;
-  const hide = $('hideOwned').checked;
+  const hide = hideOwned;
   const shown = albums.filter(a => !(hide && a.owned && a.owned.match === 'exact'));
   const hidden = albums.length - shown.length;
   $('hiddenCount').textContent = hidden && shown.length ? `${plural(hidden, 'album')} you have hidden` : '';
@@ -1094,7 +1096,6 @@ const stateText = {
   queued: 'Waiting', downloading: 'Downloading', verifying: 'Checking every track',
   filing: 'Filing the album', scanning: 'Plex is scanning', review: 'Downloaded. Check where each track starts, then file it.',
 };
-const isRunning = job => ['downloading', 'verifying', 'filing', 'scanning'].includes(job.state);
 
 function jobCard(job) {
   const running = isRunning(job);
@@ -1201,11 +1202,11 @@ async function saveOrder(focus) {
 
 function renderJobs() {
   if (dragging) return;
-  const running = jobs.filter(isRunning), waiting = jobs.filter(j => j.state === 'queued'), review = jobs.filter(j => j.state === 'review');
-  const finished = jobs.filter(j => ['failed', 'done'].includes(j.state)).reverse();
+  const stuck = jobs.filter(needsYou).reverse(), running = jobs.filter(isRunning), waiting = jobs.filter(j => j.state === 'queued');
+  const finished = jobs.filter(j => j.state === 'done').reverse();
   const part = text => el('h3', { class: 'eyebrow part-title' }, text);
-  $('clearDone').hidden = !jobs.some(j => j.state === 'done');
-  setCount('queue', running.length + waiting.length + review.length);
+  $('clearDone').hidden = !finished.length;
+  showNeeds(jobs, view === 'queue');
   if (!jobs.length) {
     return $('jobs').replaceChildren(el('div', { class: 'queue-empty' },
       el('div', { class: 'empty-icon' }, glyph('download', 'icon')),
@@ -1213,7 +1214,7 @@ function renderJobs() {
       el('p', { class: 'small muted' }, 'Open an album, pick a download, and it waits here while it downloads, gets checked and filed.')));
   }
   $('jobs').replaceChildren(
-    ...(review.length ? [part('Waiting for you'), ...review.map(jobCard)] : []),
+    ...(stuck.length ? [part('Needs you'), ...stuck.map(jobCard)] : []),
     ...(running.length ? [part('Now'), ...running.map(jobCard)] : []),
     ...(waiting.length ? [part('Up next'), ...waiting.map(jobCard)] : []),
     ...(finished.length ? [part('Finished'), ...finished.map(jobCard)] : []));
@@ -1230,7 +1231,7 @@ async function refreshJobs() {
     const changed = JSON.stringify(next) !== JSON.stringify(jobs), moved = shape(next) !== shape(jobs);
     jobs = next;
     if (changed) renderJobs();
-    if (moved) renderAll();
+    if (moved) { renderAll(); loadArrivals(); }
   } catch {}
 }
 
@@ -1241,7 +1242,7 @@ async function act(path, method, button) {
 
 async function getRelease(album, row, button) {
   confirming = null;
-  const added = await busy(button, () => api('/api/queue', { method: 'POST', body: JSON.stringify({ album_id: album.id, release: row.key, fix_artist: $('fix').checked }) }));
+  const added = await busy(button, () => api('/api/queue', { method: 'POST', body: JSON.stringify({ album_id: album.id, release: row.key }) }));
   if (added !== undefined) toast(`${album.title} is in the queue.`);
   await refreshJobs();
   await loadWanted();
@@ -1260,7 +1261,8 @@ function renderAll() {
 function show(next, { push = true } = {}) {
   view = next;
   const shown = next === 'queue' ? 'find' : next;
-  $('viewFind').hidden = shown !== 'find';
+  $('viewFind').hidden = $('find').hidden = shown !== 'find';
+  showNeeds(jobs, next === 'queue');
   $('viewArtist').hidden = shown !== 'artist';
   $('viewLibrary').hidden = shown !== 'library';
   $('viewWanted').hidden = shown !== 'wanted';
@@ -1286,8 +1288,17 @@ function go(next, options) {
   if (next === 'queue' && wide.matches) next = 'find';
   show(next, options);
   if (next === 'library') loadLibrary();
-  if (next === 'wanted') loadWanted();
+  if (next === 'wanted') { wantedTab = location.hash === '#new' ? 'new' : 'wanted'; loadWanted(); loadReleases(); }
 }
+
+// The strip's button, and any other link drawn later.
+addEventListener('click', event => {
+  const link = event.target.closest('a[data-go]');
+  if (!link || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  event.preventDefault();
+  go(link.dataset.go);
+  scrollTo(0, 0);
+});
 
 document.querySelectorAll('a[data-view]').forEach(link => {
   link.onclick = event => {
@@ -1375,7 +1386,7 @@ function renderArtistPage() {
   const { artist } = page;
   const chosen = page.albums.filter(a => !studioOnly || a.kind === 'Album');
   const have = chosen.filter(a => a.owned && a.owned.match === 'exact').length;
-  const hide = $('hideOwned').checked;
+  const hide = hideOwned;
   const shown = chosen.filter(a => !(hide && a.owned && a.owned.match === 'exact'));
   const missing = chosen.filter(a => !a.owned && !a.wanted && !activeJob(a.id));
   const filter = (label, value) => el('button', { type: 'button', role: 'radio', 'aria-checked': studioOnly === value ? 'true' : 'false',
@@ -1394,6 +1405,7 @@ function renderArtistPage() {
     el('div', { class: 'row-between toolbar' },
       el('div', { class: 'row' },
         el('div', { class: 'segmented seg-text', role: 'radiogroup', 'aria-label': 'Show' }, filter('Studio albums', true), filter('Everything', false)),
+        el('label', { class: 'check hide-owned' }, el('input', { type: 'checkbox', checked: hideOwned || undefined, onchange: event => setHideOwned(event.currentTarget.checked) }), el('span', {}, 'Hide albums I have')),
         want),
       el('div', { class: 'row' }, ...freshness(page.saved_at, () => openArtistPage(page.id, true, page.best, { push: false })))),
     shown.length ? el('div', { class: 'album-grid' }, ...shown.map(albumCard))
@@ -1594,13 +1606,13 @@ async function addAllMissing(missing, button) {
 }
 
 async function loadLibrary(sync = false) {
-  if (!shelf) $('viewLibrary').replaceChildren(note('Loading your library…'));
+  if (!shelf) $('libraryGrid').replaceChildren(note('Loading your library…'));
   try {
     shelf = await api('/api/library' + (sync ? '/sync' : ''), { method: sync ? 'POST' : 'GET' });
     renderLibrary();
     renderLocal();
   } catch (error) {
-    $('viewLibrary').replaceChildren(note(error.message, 'bad'));
+    $('libraryGrid').replaceChildren(note(error.message, 'bad'));
   }
 }
 
@@ -1620,7 +1632,8 @@ function libraryTile(artist) {
   const open = event => openPlexArtist(artist, event.currentTarget);
   return el('button', { type: 'button', class: 'card tile', onclick: open },
     portrait(`/api/plex/thumb/${artist.rating}`, artist.name),
-    el('strong', { class: 'tile-name' }, artist.name), el('span', { class: 'small muted' }, plural(artist.albums, 'album')));
+    el('strong', { class: 'tile-name' }, artist.name),
+    el('span', { class: 'small muted' }, plural(artist.albums, 'album'), artist.missing ? el('span', { class: 'tile-missing' }, `${artist.missing} missing`) : null));
 }
 
 const plainText = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -1637,45 +1650,215 @@ function renderLocal() {
   return found;
 }
 
+const SHELVES = {
+  az: ['A to Z', list => list, ''],
+  added: ['Recently added', list => [...list].sort((a, b) => b.added - a.added), ''],
+  missing: ['Albums missing', list => list.filter(a => a.missing).sort((a, b) => b.missing - a.missing),
+    "No studio albums are missing from the artists Encore has read so far. It reads everyone's album list over a few nights."],
+};
+
+function chip(label, count, on, onclick) {
+  return el('button', { type: 'button', class: 'du-chip', 'aria-pressed': on ? 'true' : 'false', onclick }, label, count === null ? null : el('b', {}, ` ${count}`));
+}
+
 function renderLibrary() {
+  if (!shelf) return;
   if (view === 'library') {
     $('viewSub').textContent = shelf.artists.length ? `${plural(shelf.artists.length, 'artist')} · ${plural(shelf.albums, 'album')}` : VIEWS.library[1];
     $('viewActions').replaceChildren(...freshness(shelf.saved_at, () => loadLibrary(true), 'Sync with Plex'));
   }
-  if (!shelf.artists.length) {
-    return $('viewLibrary').replaceChildren(emptyState('Nothing from Plex yet', 'Connect Plex from the banner above, then Sync with Plex.', 'plex'));
-  }
-  $('viewLibrary').replaceChildren(el('div', { class: 'tiles' }, ...shelf.artists.map(libraryTile)));
+  $('viewLibrary').querySelector('.library-tools').hidden = !shelf.artists.length;
+  if (!shelf.artists.length) return $('libraryGrid').replaceChildren(emptyState('Nothing from Plex yet', 'Connect Plex from the banner above, then Sync with Plex.', 'plex'));
+  $('libraryChips').replaceChildren(...Object.entries(SHELVES).map(([key, [label, pick]]) =>
+    chip(label, key === 'missing' ? pick(shelf.artists).length : null, shelfOrder === key, () => { shelfOrder = key; renderLibrary(); })));
+  const words = plainText($('libraryFilter').value.trim()), [, pick, none] = SHELVES[shelfOrder];
+  const all = pick(shelf.artists), shown = all.filter(a => plainText(a.name).includes(words));
+  $('libraryGrid').replaceChildren(shown.length ? el('div', { class: 'tiles' }, ...shown.map(libraryTile))
+    : all.length ? el('div', { class: 'stack' }, note(`No one called “${$('libraryFilter').value.trim()}” here.`),
+      el('div', {}, btn('Search everywhere for them', () => searchFor($('libraryFilter').value.trim()))))
+      : note(none));
 }
+$('libraryFilter').oninput = renderLibrary;
+
+// ------------------------------------------------------------------ Wanted, and new releases
+
+let lookTimer = null;
 
 async function loadWanted() {
   try {
-    wanted = (await api('/api/wanted')).albums;
+    const data = await api('/api/wanted');
+    const ended = look && look.running && !data.look.running;
+    wanted = data.albums;
+    look = { ...data.look, at: data.looked_at, nightly: data.nightly };
     setCount('wanted', wanted.length);
     if (view === 'wanted') renderWanted();
+    if (ended) {
+      const good = wanted.filter(a => a.found && a.found.tier === 'good').length;
+      toast(good ? `Looked. ${plural(good, 'good match')}`.replace('matchs', 'matches') + ' out there.' : 'Looked. Nothing good out there yet.');
+      refreshJobs();
+    }
+    clearTimeout(lookTimer);
+    if (look.running) lookTimer = setTimeout(loadWanted, 2500);
   } catch (error) {
     if (view === 'wanted') $('viewWanted').replaceChildren(note(error.message, 'bad'));
   }
 }
 
+async function loadReleases() {
+  try { releases = await api('/api/releases'); } catch (error) { releases = { albums: [], error: error.message }; }
+  if (view === 'wanted') renderWanted();
+}
+
+// Today 03:12, Yesterday 03:12, Sat 03:12, 12 Dec.
+function whenText(at) {
+  const then = new Date(at * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(then).setHours(0, 0, 0, 0)) / 86400000);
+  const clockText = then.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  if (days === 0) return clockText;
+  if (days === 1) return `yesterday ${clockText}`;
+  return days < 7 ? `${then.toLocaleDateString('en-GB', { weekday: 'short' })} ${clockText}` : then.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+const isFound = album => !!album.found && !activeJob(album.id);
+const WANTED_SHOW = { all: ['All', () => true], found: ['Found', isFound], none: ['Not out there', a => !a.found && !!a.searched_at && !activeJob(a.id)] };
+
+function rowMenu(label, ...items) {
+  return el('details', { class: 'menu-wrap' }, el('summary', { class: 'btn-icon', 'aria-label': label, title: 'More' }, glyph('more', 'icon')),
+    el('div', { class: 'menu' }, ...items.map(([text, name, onclick]) => {
+      const item = el('button', { type: 'button', class: 'menu-item', onclick: () => { item.closest('details').open = false; onclick(); } }, glyph(name), text);
+      return item;
+    })));
+}
+addEventListener('click', event => document.querySelectorAll('details.menu-wrap[open]').forEach(menu => { if (!menu.contains(event.target)) menu.open = false; }));
+addEventListener('keydown', event => { if (event.key === 'Escape') document.querySelectorAll('details.menu-wrap[open]').forEach(menu => { menu.open = false; }); });
+
+function wantedState(album) {
+  const job = activeJob(album.id), found = album.found;
+  if (job) return ['muted', 'In the queue'];
+  if (found) {
+    const facts = [found.quality || 'FLAC', sizeText(found.size), found.indexer].filter(Boolean).join(' · ');
+    return found.tier === 'good' ? ['text-success', `Good match: ${facts}`] : ['text-warning', `Close match: ${found.notes[0] || facts}`];
+  }
+  if (album.problem) return ['text-warning', `Couldn't look: ${album.problem}`];
+  return ['', album.searched_at ? `Nothing yet, looked ${whenText(album.searched_at)}` : 'Not looked for yet'];
+}
+
 function wantedRow(album) {
-  const job = activeJob(album.id);
-  return el('article', { class: 'wanted-row' },
+  const [tone, text] = wantedState(album), job = activeJob(album.id), found = !job && album.found;
+  return el('li', { class: 'du-row' },
     cover(album.cover),
-    el('div', { class: 'wanted-body' },
-      el('button', { type: 'button', class: 'open', onclick: () => openAlbum(album) }, el('h3', { class: 'h3 album-title' }, album.title)),
-      el('div', { class: 'small muted' }, [album.artist, album.year].filter(Boolean).join(' · ')),
-      el('div', { class: 'small faint' }, job ? 'In the queue' : `Added ${ago(album.added)}`)),
-    el('div', { class: 'row actions' },
-      btn('Find downloads', () => openAlbum(album), 'primary', { disabled: !!job }),
-      btn('Remove', event => toggleWanted({ ...album, wanted: true }, event.currentTarget))));
+    el('div', { class: 'du-row-main' },
+      el('button', { type: 'button', class: 'open', onclick: () => openAlbum(album) }, el('div', { class: 'du-row-title album-title' }, album.title)),
+      el('div', { class: 'du-row-sub' }, [album.artist, album.year].filter(Boolean).join(', ')),
+      el('div', { class: `du-row-sub ${tone}` }, text)),
+    el('div', { class: 'du-row-end' },
+      found ? found.tier === 'good' ? btn('Get', event => getFound(album, event.currentTarget), 'primary', { 'aria-label': `Get ${album.title}` })
+        : btn('Check', () => openAlbum(album), 'ghost', { 'aria-label': `Check ${album.title}` }) : null,
+      rowMenu(`More for ${album.title}`, ['See every download', 'search', () => openAlbum(album)], ['Remove from Wanted', 'trash', () => dropWanted(album)])));
+}
+
+async function getFound(album, button) {
+  const added = await busy(button, () => api(`/api/wanted/${album.id}/get`, { method: 'POST' }));
+  if (added === undefined) return;
+  toast(`${album.title} is in the queue.`);
+  await refreshJobs();
+  renderWanted();
+}
+
+async function dropWanted(album) {
+  const gone = await busy(null, () => api(`/api/wanted/${album.id}`, { method: 'DELETE' }));
+  if (gone === undefined) return;
+  markWanted([album.id], false);
+  await loadWanted();
+  toast(`${album.title} is off Wanted.`, 'ok', { action: 'Undo', onAction: async () => {
+    await api(`/api/wanted/${album.id}/restore`, { method: 'POST' });
+    markWanted([album.id], true);
+    await loadWanted();
+  } });
+}
+
+function lookButton() {
+  const running = look && look.running;
+  const button = btn(running ? `Looking, ${look.done} of ${look.total}` : 'Look now', event => busy(event.currentTarget, async () => {
+    await api('/api/wanted/look', { method: 'POST' });
+    toast(`Looking for ${plural(wanted.length, 'album')}. It carries on if you leave this page.`);
+    await loadWanted();
+  }), 'primary', { disabled: running || undefined });
+  button.prepend(glyph('search'));
+  return button;
+}
+
+function releaseDate(date) {
+  if (date.length < 10) return new Date(`${date}-01T12:00`).toLocaleDateString('en-GB', { month: 'long' });
+  return new Date(`${date}T12:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+function newRow(album) {
+  const coming = album.date > releases.today, add = el('button', { type: 'button', class: 'btn-icon', title: 'Add to Wanted', 'aria-label': `Add ${album.title} to Wanted` }, glyph('plus', 'icon'));
+  add.onclick = () => busy(add, async () => {
+    await api('/api/wanted', { method: 'POST', body: JSON.stringify({ album_ids: [album.id] }) });
+    album.wanted = true;
+    await loadWanted();
+    toast(`${album.title} is on Wanted.`, 'ok', { action: 'Undo', onAction: async () => {
+      await api(`/api/wanted/${album.id}`, { method: 'DELETE' });
+      album.wanted = false;
+      await loadWanted();
+    } });
+  });
+  const pass = el('button', { type: 'button', class: 'btn-icon', title: 'Not this one', 'aria-label': `Hide ${album.title}` }, glyph('x', 'icon'));
+  pass.onclick = () => busy(pass, async () => {
+    await api(`/api/releases/${album.id}/pass`, { method: 'POST' });
+    await loadReleases();
+    toast(`${album.title} won't be listed again.`, 'ok', { action: 'Undo', onAction: async () => { await api(`/api/releases/${album.id}/pass`, { method: 'DELETE' }); await loadReleases(); } });
+  });
+  return el('li', { class: 'du-row' },
+    cover(album.cover),
+    el('div', { class: 'du-row-main' },
+      el('button', { type: 'button', class: 'open', onclick: () => openAlbum(album) }, el('div', { class: 'du-row-title album-title' }, album.title)),
+      el('div', { class: 'du-row-sub' }, album.artist),
+      el('div', { class: `du-row-sub${coming ? ' text-info' : ''}` }, `${album.kind === 'EP' ? 'EP, ' : ''}${coming ? 'coming' : 'out'} ${releaseDate(album.date)}`.replace(/^./, c => c.toUpperCase()))),
+    el('div', { class: 'du-row-end' }, ...(activeJob(album.id) ? [el('span', { class: 'badge-muted' }, 'In the queue')]
+      : album.wanted ? [el('span', { class: 'badge-accent' }, 'Wanted')] : [add, pass])));
+}
+
+function newList() {
+  if (!releases) return note('Loading…');
+  if (releases.error) return note(releases.error, 'bad');
+  if (!releases.nightly) return emptyState('Not looking for new releases', 'Turn on "Look for new albums by artists you have" in Settings.', 'calendar');
+  const left = releases.artists - releases.read;
+  const reading = left > 0 ? `Encore has read ${releases.read} of your ${plural(releases.artists, 'artist')}' album lists. The rest follow over the next few nights.` : '';
+  if (!releases.albums.length) return emptyState('Nothing new', reading || 'Studio albums and EPs by artists you have show here when they come out.', 'calendar');
+  return el('div', { class: 'wanted-list' }, el('ul', { class: 'card du-rows' }, ...releases.albums.map(newRow)), reading ? el('p', { class: 'small muted flat' }, reading) : null);
+}
+
+function wantedList() {
+  if (!wanted.length) return emptyState('Nothing wanted yet', 'Add albums from an artist page, an album or New releases. Encore then looks for them every night.', 'star');
+  // What turned up comes first, then the newest additions.
+  const rank = a => !isFound(a) ? 2 : a.found.tier === 'good' ? 0 : 1;
+  const shown = wanted.filter(WANTED_SHOW[wantedShow][1]).sort((a, b) => rank(a) - rank(b));
+  const night = look && look.nightly;
+  const rule = !night ? '' : !night.wanted ? "Encore isn't looking for these by itself." : `Encore looks every night at 03:00 and ${night.get ? 'gets good matches' : 'tells you when there’s a good match'}.`;
+  return el('div', { class: 'wanted-list' },
+    el('div', { class: 'du-chips', role: 'group', 'aria-label': 'Show' }, ...Object.entries(WANTED_SHOW).map(([key, [label, test]]) =>
+      chip(label, wanted.filter(test).length, wantedShow === key, () => { wantedShow = key; renderWanted(); }))),
+    shown.length ? el('ul', { class: 'card du-rows' }, ...shown.map(wantedRow)) : note(wantedShow === 'found' ? 'Nothing has turned up yet.' : 'Nothing here.'),
+    el('p', { class: 'small muted flat' }, rule, ' ', el('a', { class: 'plain-link', href: '/settings#nightly' }, 'Change')));
 }
 
 function renderWanted() {
-  if (view === 'wanted') $('viewSub').textContent = wanted.length ? plural(wanted.length, 'album') : VIEWS.wanted[1];
-  $('viewWanted').replaceChildren(wanted.length
-    ? el('div', { class: 'card divide wanted-list' }, ...wanted.map(wantedRow))
-    : emptyState('Nothing wanted yet', 'Add albums from an artist page or an album.', 'star'));
+  if (view !== 'wanted') return;
+  if ($('viewWanted').querySelector('details[open]')) return;         // someone is in a row's menu
+  const last = look && look.at ? ` Looked ${whenText(look.at)}.` : '';
+  $('viewSub').textContent = wanted.length ? `${plural(wanted.length, 'album')}.${last}` : VIEWS.wanted[1];
+  $('viewActions').replaceChildren(...(wanted.length && wantedTab === 'wanted' ? [lookButton()] : []));
+  const fresh = releases && releases.albums ? releases.albums.filter(a => !a.wanted).length : 0;
+  const tab = (key, label, count) => el('button', { type: 'button', role: 'radio', 'aria-checked': wantedTab === key ? 'true' : 'false', onclick: () => {
+    wantedTab = key;
+    history.replaceState(history.state, '', key === 'new' ? '/wanted#new' : '/wanted');
+    renderWanted();
+  } }, count ? `${label} ${count}` : label);
+  $('viewWanted').replaceChildren(
+    el('div', { class: 'segmented seg-text wanted-tabs', role: 'radiogroup', 'aria-label': 'Show' }, tab('wanted', 'Wanted', wanted.length), tab('new', 'New releases', fresh)),
+    wantedTab === 'new' ? newList() : wantedList());
 }
 
 function searchFor(name) {
@@ -1718,7 +1901,24 @@ async function runSearch(refresh = false) {
   } catch (error) { $('results').replaceChildren(note(error.message, 'bad')); }
 }
 
-const idle = () => emptyState("What's next?", 'Search your library and everywhere else from the box above.', 'search');
+// Before a search: what has arrived lately. Each opens in Plex; one in the import folder is still waiting to be filed by hand.
+function arrival(album) {
+  const inside = [cover(album.cover),
+    el('div', { class: 'arrival-title' }, album.title), el('div', { class: 'small muted arrival-title' }, album.artist),
+    album.library ? null : el('span', { class: 'badge-warning' }, 'Import folder')];
+  if (album.plex_url) return el('a', { class: 'arrival', href: album.plex_url, target: '_blank', rel: 'noopener noreferrer', title: `Open ${album.title} in Plex` }, ...inside);
+  if (album.album_id) return el('button', { type: 'button', class: 'arrival', onclick: () => openAlbum({ ...album, id: album.album_id }) }, ...inside);
+  return el('div', { class: 'arrival' }, ...inside);
+}
+
+const idle = () => arrivals.length
+  ? el('section', {}, el('h2', { class: 'h2 section-title first' }, 'Arrived lately'), el('div', { class: 'arrivals' }, ...arrivals.map(arrival)))
+  : emptyState("What's next?", 'Search your library and everywhere else from the box above.', 'search');
+
+async function loadArrivals() {
+  try { arrivals = (await api('/api/arrivals')).arrivals; } catch { return; }
+  if (!searched && !$('query').value.trim()) $('results').replaceChildren(idle());
+}
 
 $('find').onsubmit = event => {
   event.preventDefault();
@@ -1758,7 +1958,7 @@ $('clearDone').onclick = event => act('/api/queue/clear', 'POST', event.currentT
 
 $('results').replaceChildren(idle());
 const start = $('layout').dataset;
-history.replaceState({ view: start.view, artist: start.artist || null, best: true }, '', location.pathname);
+history.replaceState({ view: start.view, artist: start.artist || null, best: true }, '', location.pathname + location.hash);
 if (start.view === 'artist' && start.artist) openArtistPage(start.artist, false, true, { push: false });
 else go(start.view || 'find', { push: false });
 renderJobs();
@@ -1766,5 +1966,6 @@ refreshHealth();
 loadWanted();
 loadLibrary();
 refreshJobs();
-setInterval(refreshJobs, 2000);
-setInterval(refreshHealth, 60000);
+loadArrivals();
+whileVisible(refreshJobs, 2000);
+whileVisible(refreshHealth, 60000);

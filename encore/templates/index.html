@@ -22,7 +22,16 @@
     </form>
 
     <section id="viewArtist" hidden></section>
-    <section id="viewLibrary" hidden></section>
+    <section id="viewLibrary" hidden>
+      <div class="library-tools">
+        <div class="find-box">
+          {{ icon('filter', 'icon find-icon') }}
+          <input class="input" id="libraryFilter" type="search" placeholder="Filter your artists" aria-label="Filter your artists" autocomplete="off">
+        </div>
+        <div class="du-chips" id="libraryChips" role="group" aria-label="Show"></div>
+      </div>
+      <div id="libraryGrid"></div>
+    </section>
     <section id="viewWanted" hidden></section>
     <section id="viewFind">
       <div id="local"></div>
@@ -37,9 +46,6 @@
       <h2 class="h2">Queue</h2>
       <button type="button" class="btn btn-ghost btn-sm" id="clearDone" hidden>Clear finished</button>
     </div>
-    <label class="check queue-setting"><input type="checkbox" id="fix">
-      <span>Use the album artist on every track
-        <span class="hint" style="display:block">Except on compilations. Applies to albums you add from now on, and is remembered on this device.</span></span></label>
     <div class="jobs" id="jobs" aria-live="polite"></div>
   </aside>
 </div>

@@ -8,6 +8,7 @@
 #   scripts/update.sh --force    restart even mid-filing (the job goes back in the queue)
 #   scripts/update.sh --if-idle  restart only if nothing is being checked or filed; otherwise leave the
 #                                new code for the next restart and still succeed (the design updater uses this)
+#   scripts/update.sh --skip-checks  restart without running tools/check_all.sh, which otherwise has to pass first
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
@@ -15,12 +16,13 @@ cd "$REPO"
 SERVICE=encore
 PORT="$(systemctl show "$SERVICE" -p Environment --value 2>/dev/null | tr ' ' '\n' | sed -n 's/^ENCORE_PORT=//p')"
 HEALTH="http://127.0.0.1:${PORT:-3346}/healthz"
-PULL=0 FORCE=0 IDLE=0
+PULL=0 FORCE=0 IDLE=0 CHECKS=1
 for a in "$@"; do
     case "$a" in
         --pull) PULL=1 ;;
         --force) FORCE=1 ;;
         --if-idle) IDLE=1 ;;
+        --skip-checks) CHECKS=0 ;;
         *) echo "Unknown option: $a" >&2; exit 2 ;;
     esac
 done
@@ -66,6 +68,11 @@ fi
 
 as_owner venv/bin/python -m compileall -q encore wsgi.py >/dev/null \
     || { echo "The code doesn't compile; not restarting." >&2; exit 1; }
+
+if [ "$CHECKS" = 1 ]; then
+    as_owner tools/check_all.sh "$REPO/venv/bin/python" \
+        || { echo "The checks failed; not restarting. The Encore that's running is untouched (--skip-checks restarts anyway)." >&2; exit 1; }
+fi
 
 busy="$(health 5)"
 [ "$busy" = idle ] && busy=""
