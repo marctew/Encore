@@ -10,9 +10,7 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-import requests
-
-from . import engine, match
+from . import du_notify, engine, match
 from .sources import NotKnown, SourceError
 
 HOUR, UNTIL = 3, 6                      # starts at 03:00. An Encore that was off then has until 06:00, not all day
@@ -181,18 +179,9 @@ def tell(s, title, body, at=None):
     alerts = s.settings.data["alerts"]
     if not (alerts["url"] and alerts["topic"]):
         return "ntfy isn't set up"
-    message = {"topic": alerts["topic"], "title": title, "message": body, "tags": ["cd"]}
-    if alerts["address"]:
-        message["click"] = f"{alerts['address']}/wanted"
-        message["actions"] = [{"action": "view", "label": "Open Wanted", "url": message["click"]}]
-    if at and at > time.time() + 60:
-        message["delay"] = str(int(at))
-    headers = {"Authorization": f"Bearer {alerts['token']}"} if alerts["token"] else {}
-    try:
-        response = requests.post(alerts["url"], json=message, headers=headers, timeout=10, allow_redirects=False)
-        return None if response.status_code == 200 else f"ntfy answered HTTP {response.status_code}"
-    except requests.RequestException as error:
-        return f"Can't reach ntfy ({type(error).__name__})"
+    page = f"{alerts['address']}/wanted" if alerts["address"] else None
+    return du_notify.send(alerts["url"], alerts["topic"], title, body, token=alerts["token"], app="Encore", tags=["cd"], click=page,
+                          buttons=[du_notify.view("Open Wanted", page)] if page else (), at=at).error
 
 
 def lines(names, most=6):
@@ -233,9 +222,7 @@ def night(app, now=None):
     s.indexers.cache.clear()
     said = news(turned_up, releases)
     if said and s.settings.data["alerts"]["topic"]:
-        problem = tell(s, *said, at=now.replace(hour=TELL_HOUR, minute=0, second=0, microsecond=0).timestamp())
-        if problem:
-            log.warning("Alert not sent: %s", problem)
+        tell(s, *said, at=now.replace(hour=TELL_HOUR, minute=0, second=0, microsecond=0).timestamp())    # it logs a failure
 
 
 def rhythm(app):
