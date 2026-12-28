@@ -227,7 +227,7 @@ For Home Assistant and n8n, which handle incoming webhooks better than streams:
 
 ### Push to Marc's phone
 
-Unchanged: apps that need to tell Marc something use the self-hosted ntfy server, each with its own write-only token. Events and webhooks are for machines and screens; ntfy is for Marc.
+Unchanged: apps that need to tell Marc something use the self-hosted ntfy server, each with its own write-only token. Events and webhooks are for machines and screens; ntfy is for Marc. The code is `du_notify.py` (`APP-STANDARD.md` 15), and `du_mqtt.py` shows an app in Home Assistant (16).
 
 ## 9. Display pages
 
