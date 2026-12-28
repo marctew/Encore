@@ -79,6 +79,7 @@
   {#- Pocket ID (APP-STANDARD 14): only while a password is set; an open Encore has no one to link. -#}
   {% if signed_in %}{% set sso_next = '/settings#sso' %}{% include "partials/sso_card.html" %}{% endif %}
 
+  {% if api_token_error %}<div class="banner banner-danger" role="alert"><div>{{ api_token_error }}</div></div>{% endif %}
   {% include "partials/api_tokens_card.html" %}
   {% include "partials/webhooks_card.html" %}
 

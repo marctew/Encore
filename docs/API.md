@@ -3,7 +3,7 @@
 Encore follows `docs/design/API-STANDARD.md` (draft 4): read that for the shapes, tokens, errors, ETags, images, events and display pages every app shares. This file is what's Encore's own: its status, feeds, actions, events and display page.
 
 - **Base:** `http://<encore>:3346/api/v1/` on the LAN, and `https://<encore's tunnel hostname>/api/v1/` through the Cloudflare tunnel. Both always need a token. Set `API_PUBLIC=0` in the service to refuse the tunnel.
-- **Tokens:** Settings → **API tokens**. Read tokens may go in the URL as `?token=`; write tokens only as `Authorization: Bearer <token>`. They start `enc_`.
+- **Tokens:** Settings → **API tokens**. Read tokens may go in the URL as `?token=`; write tokens only as `Authorization: Bearer <token>`. They start `enc_`. A write token can be for **some actions only**: it can use those and read `meta`, and nothing else.
 - **Time zone:** `Europe/London` (set `ENCORE_TIME_ZONE` to change). `at` is UTC `...Z`; `at_label` is the same moment in that zone ("Today 19:12", "Yesterday 08:01", "Sat 7 Nov").
 - **Limits:** 120 requests a minute per token, plus the per-action limits below. In memory, one gunicorn worker.
 - **Not here:** Encore's own page API (`/api/...` without `v1`) is for its own page only, with the session cookie and `X-Encore: 1`.

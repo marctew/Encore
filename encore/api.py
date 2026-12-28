@@ -66,13 +66,13 @@ def token_hash(token):
 
 def check_token(token):
     s = svc()
-    row = s.store.one("SELECT id, name, scope, last_used_at FROM api_tokens WHERE hash = ? AND revoked_at IS NULL",
+    row = s.store.one("SELECT id, name, scope, actions, last_used_at FROM api_tokens WHERE hash = ? AND revoked_at IS NULL",
                       token_hash(token))
     if not row:
         return None
     if time.time() - (row["last_used_at"] or 0) > 60:
         s.store.db.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (time.time(), row["id"]))
-    return {"id": row["id"], "name": row["name"], "scope": row["scope"]}
+    return {"id": row["id"], "name": row["name"], "scope": row["scope"], "actions": row["actions"]}
 
 
 def csrf_secret():
@@ -769,9 +769,11 @@ def settings_context():
                       "event_types": json.loads(w["event_types"] or "[]"), "status": status, "failed": failed,
                       "pending": pending})
     return {
-        "api_tokens": [{"id": t["id"], "name": t["name"], "scope": t["scope"], "last_used": ago(t["last_used_at"])}
+        "api_tokens": [{"id": t["id"], "name": t["name"], "scope": t["scope"], "actions": t["actions"], "last_used": ago(t["last_used_at"])}
                        for t in store.rows("SELECT * FROM api_tokens WHERE revoked_at IS NULL ORDER BY id")],
         "api_token_new": {"token": new["value"], "name": new["name"]} if new and new["kind"] == "token" else None,
+        "api_token_error": new["value"] if new and new["kind"] == "error" else None,
+        "api_tokens_actions": core().actions,
         "api_urls": {"create": "/settings/api/tokens", "revoke": "/settings/api/tokens/{id}/revoke"},
         "api_displays": [{"title": "Downloads", "url": "/display/downloads"}],
         "api_actions": [{"action": a["action"], "message": a["message"], "token_name": a["token_name"],
@@ -792,10 +794,13 @@ def back(anchor, nonce=None):
 @bp.post("/settings/api/tokens")
 def create_token():
     name = " ".join(request.form.get("name", "").split())[:60] or "Unnamed"
-    scope = "write" if request.form.get("scope") == "write" else "read"
+    try:
+        scope, actions = core().token_access(request.form)
+    except ValueError as e:
+        return back("api", show_once("error", str(e), name))
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
-    svc().store.db.execute("INSERT INTO api_tokens (name, scope, hash, created_at) VALUES (?, ?, ?, ?)",
-                           (name, scope, token_hash(token), time.time()))
+    svc().store.db.execute("INSERT INTO api_tokens (name, scope, actions, hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                           (name, scope, actions, token_hash(token), time.time()))
     return back("api", show_once("token", token, name))
 
 

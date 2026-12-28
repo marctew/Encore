@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS passed (album_id TEXT PRIMARY KEY, at REAL);
 """
 
 # Columns added since a table was first made: an existing database gets them when Encore starts.
-ADDED = {"wanted": {"found": "TEXT DEFAULT ''", "problem": "TEXT DEFAULT ''"}, "plex_albums": {"added": "INTEGER DEFAULT 0"}}
+# api_tokens.actions: "want_album" for a token that can only do that. NULL is a whole token; '' would allow nothing.
+ADDED = {"api_tokens": {"actions": "TEXT"}, "wanted": {"found": "TEXT DEFAULT ''", "problem": "TEXT DEFAULT ''"}, "plex_albums": {"added": "INTEGER DEFAULT 0"}}
 
 
 # Plex artists with their MusicBrainz id: Plex's own, or the one Encore found for an artist Plex hasn't matched.

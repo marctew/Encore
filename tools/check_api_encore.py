@@ -98,6 +98,18 @@ def main():
     expect("and not again", token_from(client.get("/settings")) is None)
     expect("only its hash is stored", read not in (ROOT / "data" / "encore.db").read_bytes().decode("latin-1"))
     R, W = {"Authorization": f"Bearer {read}"}, {"Authorization": f"Bearer {write}"}
+    page = client.post("/settings/api/tokens", data={"name": "Want only", "scope": "actions", "actions": ["want_album"], "csrf_token": csrf},
+                       follow_redirects=True)
+    only = {"Authorization": f"Bearer {token_from(page)}"}
+    expect("a token can be for some actions only", token_from(page) and "only want_album" in page.get_data(as_text=True))
+    expect("it can use that one", client.post("/api/v1/actions/want_album", headers=only, json={}).status_code == 400)
+    expect("and nothing else", [client.post("/api/v1/actions/get_album", headers=only, json={}).status_code]
+           + [client.get(u, headers=only).status_code for u in ("/api/v1/status", "/api/v1/feeds/wanted", "/display/downloads")] == [403] * 4)
+    none = client.post("/settings/api/tokens", data={"name": "None", "scope": "actions", "csrf_token": csrf}, follow_redirects=True)
+    expect("with none ticked it isn't made, and says why", token_from(none) is None and "Tick at least one" in none.get_data(as_text=True))
+    expect("tokens from before are still whole", {t["name"]: t["actions"] for t in map(dict, s.store.rows("SELECT name, actions FROM api_tokens"))}
+           == {"Kitchen": None, "Home Assistant": None, "Want only": "want_album"})
+    s.store.db.execute("DELETE FROM api_actions")          # the checks below count what's logged
 
     # The gate
     expect("no token, no answer", client.get("/api/v1/status").status_code == 401)
