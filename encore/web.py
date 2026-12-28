@@ -34,6 +34,7 @@ from .filing import norm
 from .plex import Plex
 from .sources import Deezer, Indexers, MusicBrainz, Sabnzbd, Settings, SourceError, Web
 from .store import Store
+from .screen import Screen
 from .vinyl import Vinyl
 from .youtube import YouTube, playlist_id, youtube_id
 
@@ -611,7 +612,8 @@ def status():
 def get_settings():
     s = svc()
     shown = s.settings.public()
-    return jsonify({**shown, "vinyl": {**shown["vinyl"], **s.vinyl.state()}, "password": s.auth.enabled})
+    return jsonify({**shown, "vinyl": {**shown["vinyl"], **s.vinyl.state()},
+                    "screen": {**shown["screen"], "problem": s.screen.problem}, "password": s.auth.enabled})
 
 
 def visitor():
@@ -748,11 +750,42 @@ def test_settings():
             results.append({"name": "Groove Box", "ok": True, "text": f"Connected, {s.vinyl.count} record{'' if s.vinyl.count == 1 else 's'}"})
         except SourceError as error:
             results.append({"name": "Groove Box", "ok": False, "text": str(error)})
+    if s.settings.data["screen"]["url"]:
+        try:
+            n = len(s.screen.displays())
+            results.append({"name": "Vital Signs", "ok": True, "text": f"Connected, {n} screen{'' if n == 1 else 's'}"})
+        except SourceError as error:
+            results.append({"name": "Vital Signs", "ok": False, "text": str(error)})
     if s.plex.server:
         state = s.plex.status()
         text = {"ok": "Connected", "none": "Press Connect Plex at the top of the page"}.get(state, "Can't reach it")
         results.append({"name": "Plex", "ok": state == "ok", "text": text})
     return jsonify(results=results)
+
+
+@bp.get("/api/settings/screens")
+def list_screens():
+    """The screens to pick from. Its own request, so Vital Signs being off never holds the Settings page up."""
+    s = svc()
+    if not s.screen.connected:
+        return jsonify(displays=[], problem="")
+    try:
+        return jsonify(displays=s.screen.displays(), problem="")
+    except SourceError as error:
+        return jsonify(displays=[], problem=str(error))
+
+
+@bp.post("/api/settings/screen")
+def test_screen():
+    s = svc()
+    if not s.settings.data["screen"]["display"]:
+        raise Refusal(409, "Pick a screen first")
+    try:
+        s.screen.show("Encore can reach this screen", "New albums show up here.")
+    except SourceError as error:
+        raise Refusal(409, str(error)) from None
+    s.screen.problem = ""
+    return jsonify(ok=True)
 
 
 @bp.post("/api/settings/alert")
@@ -1591,10 +1624,11 @@ def create_app():
     s = SimpleNamespace(web=web, settings=settings, store=store, plex=plex, auth=Auth(DATA / "auth.json"),
                         owned=Owned(), filling=deque(), fill=threading.Event(), deezer=Deezer(web),
                         brainz=MusicBrainz(web, store), indexers=Indexers(settings, web), youtube=YouTube(store),
-                        vinyl=Vinyl(settings, store), sab=Sabnzbd(settings, web), library=Library(), started=False, looker=nightly.Looker(), taken_off={}, missing=(None, {}),
+                        vinyl=Vinyl(settings, store), screen=Screen(settings), sab=Sabnzbd(settings, web), library=Library(), started=False, looker=nightly.Looker(), taken_off={}, missing=(None, {}),
                         lockout=du_web.Lockout(on_lock=lambda who: log.warning("Sign-in locked for 15 minutes: too many wrong passwords from %s", who)))
 
-    def filed():
+    def filed(job):
+        s.screen.landed(job)
         try:
             sync_plex(s)
         except Exception as error:

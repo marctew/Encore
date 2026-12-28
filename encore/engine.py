@@ -451,7 +451,7 @@ class Queue:
         self.forget(job)
         self.update(job, state="done", message=self.result(job, message), finished=time.time())
         if self.on_filed:
-            self.on_filed()
+            self.on_filed(job)
 
     def check_cancel(self, job):
         with self.lock:

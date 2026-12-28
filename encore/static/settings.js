@@ -32,11 +32,26 @@ async function save() {
     indexers: rows.map(r => ({ name: r.name.value, url: r.url.value, key: r.key.value })),
     sab: { url: inputs.sabUrl.value, key: inputs.sabKey.value }, plex: { url: inputs.plexUrl.value },
     vinyl: { url: inputs.vinylUrl.value, token: inputs.vinylToken.value },
+    screen: { url: inputs.screenUrl.value, token: inputs.screenToken.value, display: inputs.display.value },
     folders: { music: inputs.music.value, imports: inputs.imports.value, downloads: inputs.downloads.value },
     album_artist: $('albumArtist').checked,
     nightly: { wanted: $('nightWanted').checked, releases: $('nightReleases').checked, get: document.querySelector('[name=get]:checked').value === 'get' },
     alerts: { url: inputs.ntfyUrl.value, topic: inputs.topic.value, token: inputs.ntfyToken.value, address: inputs.address.value } }) });
   refreshHealth();
+}
+
+function screenProblem(text) {
+  $('screenState').hidden = !text;
+  $('screenState').textContent = text ? `${text}.` : '';
+}
+
+async function loadScreens(select, chosen) {
+  const { displays, problem } = await api('/api/settings/screens');
+  if (problem) return screenProblem(problem);
+  const picked = select.value;                              // picked while the list was on its way
+  if (chosen && !displays.some(d => d.ref === chosen)) displays.push({ ref: chosen, name: `${chosen} (not there now)` });
+  select.replaceChildren(el('option', { value: '' }, 'None'), ...displays.map(d => el('option', { value: d.ref }, d.name)));
+  select.value = picked;
 }
 
 async function load() {
@@ -55,7 +70,12 @@ async function load() {
   const [addressBox, address] = field("Encore's own address", { value: current.alerts.address, placeholder: location.origin }, 'So the alert can open Encore. Use the one that works away from home.');
   const [vinylBox, vinylUrl] = field('Address', { value: current.vinyl.url, placeholder: 'http://groovebox:8080' }, "The one on your own network is best: Encore reads it from here every 15 minutes.");
   const [vinylTokenBox, vinylToken] = field('Read token', { type: 'password', placeholder: current.vinyl.has_token ? 'Saved – leave blank to keep' : 'Paste the token' });
-  inputs = { vinylUrl, vinylToken, sabUrl, sabKey, plexUrl, music, imports, downloads, ntfyUrl, topic, ntfyToken, address };
+  const [screenBox, screenUrl] = field('Address', { value: current.screen.url, placeholder: 'http://vitalsigns:8080' }, "The one on your own network.");
+  const [screenTokenBox, screenToken] = field('Control token', { type: 'password', placeholder: current.screen.has_token ? 'Saved – leave blank to keep' : "Vital Signs' own control token" }, 'It can change what every screen shows. Encore only puts new albums up.');
+  const display = el('select', { class: 'input' }, el('option', { value: current.screen.display }, current.screen.display || 'None'));
+  const displayBox = el('label', { class: 'field' }, el('span', { class: 'label' }, 'Screen'), display);
+  displayBox.hidden = !current.screen.has_token;
+  inputs = { screenUrl, screenToken, display, vinylUrl, vinylToken, sabUrl, sabKey, plexUrl, music, imports, downloads, ntfyUrl, topic, ntfyToken, address };
   $('alerts').replaceChildren(ntfyBox, topicBox, tokenBox, addressBox);
   $('albumArtist').checked = current.album_artist;
   $('nightWanted').checked = current.nightly.wanted;
@@ -69,11 +89,22 @@ async function load() {
   $('vinylState').hidden = !(problem || readAt);
   $('vinylState').classList.toggle('text-warning', !!problem);
   $('vinylState').textContent = problem ? `${problem}.` : `${plural(records, 'record')}, last read ${new Date(readAt * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}.`;
+  $('screen').replaceChildren(screenBox, screenTokenBox, displayBox);
+  $('testScreen').hidden = !current.screen.has_token;
+  screenProblem(current.screen.problem);
+  if (current.screen.has_token) loadScreens(display, current.screen.display).catch(() => {});
   $('folders').replaceChildren(musicBox, importBox, downloadBox);
   renderPassword(current.password);
 }
 
 $('nightWanted').onchange = () => { $('nightChoice').disabled = !$('nightWanted').checked; };
+
+$('testScreen').onclick = event => busy(event.currentTarget, async () => {
+  await save();
+  await load();
+  await api('/api/settings/screen', { method: 'POST' });
+  toast('Sent. It should be on the screen now.');
+});
 
 $('testAlert').onclick = event => busy(event.currentTarget, async () => {
   await save();

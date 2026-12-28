@@ -36,7 +36,8 @@ BACKGROUND_PAUSES = (5,)
 DEFAULTS = {"indexers": [], "sab": {"url": "", "key": ""}, "plex": {"url": ""},
             "folders": {"music": "", "imports": "", "downloads": ""}, "album_artist": True,
             "nightly": {"wanted": True, "releases": True, "get": False},
-            "alerts": {"url": "", "topic": "", "token": "", "address": ""}, "vinyl": {"url": "", "token": ""}}
+            "alerts": {"url": "", "topic": "", "token": "", "address": ""}, "vinyl": {"url": "", "token": ""},
+            "screen": {"url": "", "token": "", "display": ""}}
 ADDRESS = re.compile(r"^https?://[^\s/]+")
 
 
@@ -66,6 +67,7 @@ class Settings:
                 "sab": {"url": self.data["sab"]["url"], "has_key": bool(self.data["sab"]["key"])},
                 "plex": self.data["plex"], "folders": self.data["folders"], "album_artist": self.data["album_artist"],
                 "nightly": self.data["nightly"],
+                "screen": {**{k: self.data["screen"][k] for k in ("url", "display")}, "has_token": bool(self.data["screen"]["token"])},
                 "vinyl": {"url": self.data["vinyl"]["url"], "has_token": bool(self.data["vinyl"]["token"])},
                 "alerts": {**{k: v for k, v in self.data["alerts"].items() if k != "token"}, "has_token": bool(self.data["alerts"]["token"])}}
 
@@ -112,7 +114,16 @@ class Settings:
             raise SourceError("Groove Box's address should start with http:// or https://")
         if not vinyl["token"] and vinyl["url"] == self.data["vinyl"]["url"]:
             vinyl["token"] = self.data["vinyl"]["token"]
-        self.data = {"vinyl": vinyl, "indexers": indexers, "plex": {"url": plex}, "folders": folders, "nightly": nightly, "alerts": alerts,
+        sent, old_screen = body.get("screen") or {}, self.data["screen"]
+        screen = {"url": str(sent.get("url", old_screen["url"]) or "").strip().rstrip("/"), "token": str(sent.get("token") or "").strip(),
+                  "display": str(sent.get("display", old_screen["display"]) or "").strip()[:200]}
+        if screen["url"] and not ADDRESS.match(screen["url"]):
+            raise SourceError("Vital Signs' address should start with http:// or https://")
+        if screen["url"] == old_screen["url"]:
+            screen["token"] = screen["token"] or old_screen["token"]
+        else:
+            screen["display"] = ""                  # another server has other screens
+        self.data = {"screen": screen, "vinyl": vinyl, "indexers": indexers, "plex": {"url": plex}, "folders": folders, "nightly": nightly, "alerts": alerts,
                      "album_artist": bool(body.get("album_artist", self.data["album_artist"])),
                      "sab": {"url": url, "key": str(sab.get("key") or "").strip() or self.data["sab"]["key"]}}
         self.save()

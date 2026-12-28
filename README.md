@@ -42,6 +42,7 @@ Open `http://your-server:3346`, go to **Settings**, and add:
 | SABnzbd | Its address and API key. Encore creates its own `encore` category |
 | Plex | Optional. Its address, then press **Connect Plex** in the banner that appears |
 | Groove Box | Optional. Its address and a read token from its **Settings → API tokens**. Albums you own there get an **On vinyl** badge that opens the record. It's read every 15 minutes, and vinyl never counts as having the album in Plex |
+| On a screen | Optional. [Vital Signs](https://github.com/marctew/vital-signs)' address, its control token, and which screen. A new album's cover goes up there for 5 minutes when it reaches your library |
 | Music library | Where albums are filed, as `Artist/Album (Year)` |
 | Import folder | Albums that need you to decide, such as ones you already own |
 | Downloads | Where SABnzbd puts Encore's downloads |
