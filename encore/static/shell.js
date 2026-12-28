@@ -64,7 +64,7 @@ export function setCount(key, n, stuck = false) {
   document.querySelectorAll(`[data-count="${key}"]`).forEach(badge => {
     badge.hidden = !n;
     badge.textContent = n || '';
-    badge.classList.toggle('stuck', stuck);
+    badge.classList.toggle('du-nav-count-danger', stuck);
   });
 }
 

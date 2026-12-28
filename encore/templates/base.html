@@ -39,7 +39,7 @@
     <a href="/" class="brand" data-view="find"><img src="{{ url_for('static', filename='img/icon.svg') }}" alt=""><span class="brand-gradient">Encore</span></a>
     <nav class="nav" aria-label="Sections">
       {% for key, href, label, glyph in nav %}
-      <a href="{{ href }}" class="nav-link{{ ' active' if here == key }}{{ ' nav-queue' if key == 'queue' }}" title="{{ label }}"{% if key != 'settings' %} data-view="{{ key }}"{% endif %}>{{ icon(glyph, 'icon') }}<span class="nav-label">{{ label }}</span>{% if key in ('wanted', 'queue') %}<span class="nav-count" data-count="{{ key }}" hidden></span>{% endif %}</a>
+      <a href="{{ href }}" class="nav-link{{ ' active' if here == key }}{{ ' nav-queue' if key == 'queue' }}" title="{{ label }}"{% if key != 'settings' %} data-view="{{ key }}"{% endif %}>{{ icon(glyph, 'icon') }}<span class="nav-label">{{ label }}</span>{% if key in ('wanted', 'queue') %}<span class="du-nav-count" data-count="{{ key }}" hidden></span>{% endif %}</a>
       {% endfor %}
     </nav>
     <div class="side-status" id="sideStatus" aria-live="polite"></div>
@@ -62,7 +62,7 @@
 
   <nav class="bottom-nav" aria-label="Sections">
     {% for key, href, label, glyph in nav %}
-    <a href="{{ href }}" class="{{ 'active' if here == key }}"{% if key != 'settings' %} data-view="{{ key }}"{% endif %}><span class="bn-icon">{{ icon(glyph, 'icon') }}{% if key in ('wanted', 'queue') %}<span class="nav-count" data-count="{{ key }}" hidden></span>{% endif %}</span>{{ label }}</a>
+    <a href="{{ href }}" class="{{ 'active' if here == key }}"{% if key != 'settings' %} data-view="{{ key }}"{% endif %}>{{ icon(glyph, 'icon') }}{% if key in ('wanted', 'queue') %}<span class="du-nav-count" data-count="{{ key }}" hidden></span>{% endif %}{{ label }}</a>
     {% endfor %}
   </nav>
 </div>

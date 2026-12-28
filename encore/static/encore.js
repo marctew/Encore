@@ -1727,14 +1727,10 @@ const isFound = album => !!album.found && !activeJob(album.id);
 const WANTED_SHOW = { all: ['All', () => true], found: ['Found', isFound], none: ['Not out there', a => !a.found && !!a.searched_at && !activeJob(a.id)] };
 
 function rowMenu(label, ...items) {
-  return el('details', { class: 'menu-wrap' }, el('summary', { class: 'btn-icon', 'aria-label': label, title: 'More' }, glyph('more', 'icon')),
-    el('div', { class: 'menu' }, ...items.map(([text, name, onclick]) => {
-      const item = el('button', { type: 'button', class: 'menu-item', onclick: () => { item.closest('details').open = false; onclick(); } }, glyph(name), text);
-      return item;
-    })));
+  return el('details', { class: 'menu-wrap', 'data-du-menu': '' }, el('summary', { class: 'btn-icon', 'aria-label': label, title: 'More' }, glyph('more', 'icon')),
+    el('div', { class: 'menu' }, ...items.map(([text, name, onclick]) =>
+      el('button', { type: 'button', class: 'menu-item', onclick }, glyph(name), text))));
 }
-addEventListener('click', event => document.querySelectorAll('details.menu-wrap[open]').forEach(menu => { if (!menu.contains(event.target)) menu.open = false; }));
-addEventListener('keydown', event => { if (event.key === 'Escape') document.querySelectorAll('details.menu-wrap[open]').forEach(menu => { menu.open = false; }); });
 
 function wantedState(album) {
   const job = activeJob(album.id), found = album.found;

@@ -5,12 +5,6 @@
 /* ------------------------------------------------------------- shell */
 .topbar form { margin: 0; }
 .nav-label { flex: 1; }
-.nav-count { min-width: 20px; padding: 0 6px; border-radius: 9999px; background: rgb(var(--accent)); color: rgb(var(--on-accent));
-  font-size: 11px; line-height: 18px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
-/* Something in the count waits for you */
-.nav-count.stuck { background: rgb(var(--danger)); color: rgb(var(--bg)); }
-.bn-icon { position: relative; display: flex; }
-.bottom-nav .nav-count { position: absolute; top: -6px; left: 14px; min-width: 18px; padding: 0 5px; line-height: 16px; font-size: 10px; }
 @media (min-width: 1280px) { .nav-queue { display: none; } }
 #needs:not(:empty) { margin-bottom: 24px; }
 /* From 1280px the queue is beside the page, with what needs you at its top. */
@@ -266,8 +260,6 @@ a.yt-video-title:hover { color: rgb(var(--accent)); }
 .plain-link { color: rgb(var(--accent)); }
 .flat { margin: 0; }
 #viewWanted .menu-item { white-space: nowrap; }
-details.menu-wrap > summary { list-style: none; }
-details.menu-wrap > summary::-webkit-details-marker { display: none; }
 
 /* What has arrived lately, on Find before a search */
 .arrivals { display: grid; gap: 16px 12px; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
@@ -359,12 +351,9 @@ a.arrival:hover .arrival-title:not(.small), button.arrival:hover .arrival-title:
 .dl-arrival-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-aspect-ratio: 1/1) { .dl-lower { flex-direction: column; } }
 
-/* Collapsed sidebar (Design Uniformity 6.1): a rail of icons. Counts sit on the glyph's corner; the
-   download status waits for the sidebar to open (the Queue page has it all). */
+/* Collapsed sidebar (Design Uniformity 6.1): a rail of icons. The download status waits for the
+   sidebar to open (the Queue page has it all). */
 @media (min-width: 1024px) {
-  [data-sidebar="collapsed"] .sidebar .nav-link { position: relative; }
   [data-sidebar="collapsed"] .sidebar .nav-label { flex: none; }
-  [data-sidebar="collapsed"] .sidebar .nav-count { position: absolute; top: 2px; right: 4px; min-width: 16px; padding: 0 4px;
-    font-size: 10px; line-height: 16px; }
   [data-sidebar="collapsed"] .side-status { display: none; }
 }
