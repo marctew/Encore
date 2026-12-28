@@ -15,6 +15,12 @@
  * so a scrolling table or card never clips it or gains a scrollbar. duPlace(pop, button) does the placing; the
  * Alpine confirm_button macro and design-card.js call it too.
  *
+ * Two more small things for plain pages, with no inline handlers, so a strict Content-Security-Policy is fine:
+ *   <input readonly value="…"> <button type="button" data-copy>Copy</button>
+ * copies the field beside it, over plain http too, and says Copied. data-copy="#id" names another field.
+ * A read-only field with a Copy button selects itself when it's tapped. And data-shown-once, on a secret shown
+ * straight after a form made it, stops a reload sending that form again: it goes back to the page the form was on.
+ *
  * Load it once per page: <script src="/static/design/confirm.js" defer></script>
  */
 (function () {
@@ -114,4 +120,44 @@
       else form.submit();
     });
   }, true);
+
+  function copyField(button) {
+    if (button.dataset.copy) return document.querySelector(button.dataset.copy);
+    return button.parentNode.querySelector("input, textarea");
+  }
+  // navigator.clipboard is only there on https and localhost, and an app at home is often plain http.
+  function copyOld(field, button) {
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(0, field.value.length);
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { /* left selected, to copy by hand */ }
+    if (ok) button.focus({ preventScroll: true });
+    return ok;
+  }
+  document.addEventListener("click", function (e) {
+    var button = e.target.closest && e.target.closest("[data-copy]");
+    var field = button && copyField(button);
+    if (!field) return;
+    var label = button.dataset.copyLabel || (button.dataset.copyLabel = button.textContent);
+    function say(ok) {
+      button.textContent = ok ? "Copied" : "Selected: copy it yourself";
+      clearTimeout(button.duCopy);
+      button.duCopy = setTimeout(function () { button.textContent = label; }, 2500);
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(field.value).then(function () { say(true); }, function () { say(copyOld(field, button)); });
+    } else say(copyOld(field, button));
+  });
+  document.addEventListener("focusin", function (e) {
+    var t = e.target;
+    if (t.readOnly && t.select && t.parentNode.querySelector("[data-copy]")) t.select();
+  });
+
+  // Replacing the address turns the page a form's POST made into an ordinary one, so a reload is a plain GET.
+  document.querySelectorAll("[data-shown-once]").forEach(function (el) {
+    var from = location;
+    try { if (document.referrer && new URL(document.referrer).origin === location.origin) from = new URL(document.referrer); } catch (e) { /* stay */ }
+    var card = el.closest("[id]");
+    history.replaceState(null, "", from.pathname + from.search + (card ? "#" + card.id : ""));
+  });
 })();
